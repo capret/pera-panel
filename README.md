@@ -63,6 +63,12 @@ An existing installation needs one console update to install this capability. Pu
 
 Browser panel updates use the root-owned saved source, branch/tag and fallback proxy. GitHub sources fetch the configured ref; local sources redeploy the saved directory, so pull/upload new code there first. Browser updates run without terminal prompts and automatically use the saved proxy if direct GitHub access fails. Change these preferences with the console updater flags below.
 
+If pip cannot install from Tencent’s internal `mirrors.tencentyun.com/pypi/simple` index, Pera retries once using [Tencent’s unified HTTPS mirror](https://cloud.tencent.com/document/product/213/8623). This applies to terminal and dashboard installs and updates. The system pip configuration stays unchanged. Older installers can use this one-time override when the server is empty:
+
+```bash
+sudo env PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple pera-panel update-panel
+```
+
 The web service remains unprivileged with `NoNewPrivileges=true`. A separate socket-activated root service accepts only the two fixed update actions from the panel's Unix account (or root); requests cannot supply commands, URLs, branches, paths, or installer arguments. It shares the console installer's maintenance lock through update and recovery. Root-owned progress is stored in `/var/lib/pera-panel-maintenance/job.json`; diagnostics are also available with `sudo journalctl -u pera-panel-maintenance`. Installation/uninstallation manages its socket and service together with the panel.
 
 ## Install from your GitHub repository

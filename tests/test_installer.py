@@ -278,6 +278,43 @@ test "$code" = 31
     assert "Reboot the server" in output and "downloads and saves will be reused" in output
 
 
+@pytest.mark.parametrize("index,override,first,second,retry", [
+    ("http://mirrors.tencentyun.com/pypi/simple", "", 0, 0, False),
+    ("http://mirrors.tencentyun.com/pypi/simple", "", 1, 0, True),
+    ("https://mirrors.tencentyun.com/pypi/simple/", "", 1, 1, True),
+    ("http://mirrors.tencentyun.com/pypi/simple", "", 130, 0, False),
+    ("http://mirrors.tencentyun.com/pypi/simple", "https://pypi.org/simple", 1, 0, False),
+    ("https://private.example/simple", "", 1, 0, False),
+    ("https://mirrors.tencentyun.com.example.org/pypi/simple", "", 1, 0, False),
+])
+def test_pip_retry_only_for_tencent_internal_mirror(index, override, first, second, retry):
+    output = run(function("install_panel_requirements") + r'''
+mirror="$1"; PIP_INDEX_URL="$2"; first="$3"; second="$4"; unset PIP_NO_INDEX
+say() { printf '%s\n' "$1"; }
+fake_pip() {
+    if [[ "$1" == config ]]; then
+        [[ "$3" == global.index-url ]] || return 1
+        printf '%s\n' "$mirror"
+        return
+    fi
+    [[ "$1" == install && "$3" == -r && "$4" == "/release dir/requirements.txt" ]] || exit 91
+    if [[ $# == 4 ]]; then
+        echo first
+        return "$first"
+    fi
+    [[ $# == 6 && "$5" == --index-url && "$6" == https://mirrors.cloud.tencent.com/pypi/simple ]] || exit 92
+    echo fallback
+    return "$second"
+}
+result=0
+install_panel_requirements fake_pip "/release dir/requirements.txt" || result=$?
+echo "result=$result"
+''', index, override, str(first), str(second))
+    assert output.splitlines().count("first") == 1
+    assert output.splitlines().count("fallback") == int(retry)
+    assert f"result={second if retry else first}" in output
+
+
 @pytest.mark.parametrize("direct_result", [0, 1, 124])
 def test_source_fetch_prefers_github_and_retries_failures_in_separate_directory(tmp_path, direct_result):
     output = run(function("valid_github_proxy") + "\n" + function("prepare_source") + r'''

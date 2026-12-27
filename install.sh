@@ -445,6 +445,29 @@ prepare_source() {
     [[ -f "$RELEASE_SOURCE/requirements.txt" && -f "$RELEASE_SOURCE/install.sh" ]] || die "Incomplete project source."
 }
 
+install_panel_requirements() {
+    local pip="$1" requirements="$2" index result
+    local -a args=(install --disable-pip-version-check -r "$requirements")
+    if "$pip" "${args[@]}"; then
+        return 0
+    else
+        result=$?
+    fi
+    # Tencent images can specify a VPC-only pip mirror. Retry that default
+    # through Tencent's unified endpoint without changing the host's pip config.
+    # Respect explicit overrides and never retry an interrupted install.
+    if [[ "$result" != 1 || -n "${PIP_INDEX_URL:-}" || -n "${PIP_NO_INDEX:-}" ]]; then
+        return "$result"
+    fi
+    index="$("$pip" config get install.index-url 2>/dev/null || "$pip" config get global.index-url 2>/dev/null || true)"
+    if [[ ! "$index" =~ ^https?://mirrors\.tencentyun\.com/pypi/simple/?$ ]]; then
+        return "$result"
+    fi
+    say 'Installation using the Tencent internal mirror failed. Retrying with mirrors.cloud.tencent.com over HTTPS…' \
+        '使用腾讯云内网镜像安装失败，正在通过 HTTPS 重试 mirrors.cloud.tencent.com…'
+    "$pip" "${args[@]}" --index-url https://mirrors.cloud.tencent.com/pypi/simple
+}
+
 prepare_release() {
     prepare_source
     RELEASE="$APP/releases/$(date -u +%Y%m%dT%H%M%S)-$$"
@@ -453,7 +476,7 @@ prepare_release() {
     cp -- "$RELEASE_SOURCE/requirements.txt" "$RELEASE_SOURCE/install.sh" "$RELEASE/"
     cp -R -- "$RELEASE_SOURCE/deploy" "$RELEASE/deploy"
     python3 -m venv "$RELEASE/.venv"
-    "$RELEASE/.venv/bin/pip" install --disable-pip-version-check -r "$RELEASE/requirements.txt"
+    install_panel_requirements "$RELEASE/.venv/bin/pip" "$RELEASE/requirements.txt"
     "$RELEASE/.venv/bin/python" -m compileall -q "$RELEASE/pera_panel" "$RELEASE/deploy/maintenance.py"
     (cd "$RELEASE" && "$RELEASE/.venv/bin/python" -c 'from pera_panel.web import create_app; import waitress, psutil')
     chown -R root:root "$RELEASE"
