@@ -111,7 +111,13 @@ Only execute installer code from a repository you trust. This installer requires
 
 ## Open the panel and create your first world
 
-After installation or an update, open the actual URL printed by the installer. A specific bind address is used directly. With the default `0.0.0.0` bind, the installer first looks for a public IPv4 in the SSH server address and local interfaces. If the server only has private addresses, it makes a bounded HTTPS request to [ipify](https://www.ipify.org/) to detect the public egress IPv4, bypassing HTTP proxies. If detection fails, it prints a clearly labeled local network URL, or explains that no address could be detected; a lookup failure does not fail the installation. The bind address `0.0.0.0` means all local IPv4 interfaces; it is not a browser destination. Address detection does not verify inbound reachability: NAT may need port forwarding, and a cloud VPS still needs TCP 8080 (or your configured port) and the game UDP ports allowed in its security group/firewall.
+The installer prints the panel URL after setup and updates. Run `sudo pera-panel status` to check it again without restarting any services. A specific bind address is used directly. With the default `0.0.0.0` bind, Pera checks these sources in order:
+
+1. The SSH server address and local interfaces, skipping common tunnel and container interfaces and the `198.18.0.0/15` range used for synthetic addresses.
+2. On recognized Tencent Cloud hosts, the instance’s [public IPv4 metadata](https://cloud.tencent.com/document/product/213/4934). This can identify a VM’s assigned public address even when its network interface has only a private address.
+3. Short HTTPS lookups through ipify, icanhazip, IPinfo and ident.me, stopping at the first valid public IPv4. These bypass HTTP proxy settings. A system-wide VPN, Clash TUN or shared NAT can still change the outbound address. Compare any URL labeled **outbound IPv4** with the address in your cloud console.
+
+If lookup fails, Pera prints a local address when available and installation can still finish. Detecting an IP does not check inbound connectivity. NAT may require port forwarding, and the cloud firewall must allow your chosen panel port and game ports.
 
 If you choose a loopback bind (`127.0.0.1`), keep this SSH tunnel running from **your computer**:
 

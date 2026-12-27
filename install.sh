@@ -169,6 +169,7 @@ try:
 except ValueError:
     sys.exit(1)
 usable = not (address.is_loopback or address.is_link_local or address.is_multicast
+              or address in ipaddress.IPv4Network("198.18.0.0/15")
               or address.is_reserved or address.is_unspecified or int(address) >> 24 == 0)
 sys.exit(0 if usable and (sys.argv[2] != "public" or address.is_global) else 1)
 PY
@@ -181,8 +182,57 @@ local_panel_ipv4s() {
         printf '%s\n' "$server_ip"
     fi
     # Route lookup only consults the kernel; it does not contact this destination.
-    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i == "src") print $(i+1)}' || true
-    ip -4 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print a[1]}' || true
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '
+        tolower($0) ~ / dev (u?tun[0-9]+|meta|mihomo|clash[0-9]*) / {next}
+        {for (i=1; i<NF; i++) if ($i == "src") print $(i+1)}' || true
+    ip -4 -o addr show scope global 2>/dev/null | awk '
+        tolower($2) !~ /^(u?tun[0-9]+|meta|mihomo|clash[0-9]*|docker[0-9]+|veth.*|br-[0-9a-f]+)$/ {
+            split($4, a, "/"); print a[1]
+        }' || true
+}
+
+lookup_panel_ipv4() {
+    local reply body address
+    # Bound chunked responses too, including on older curl versions. Do not
+    # follow redirects or accept an error page containing an IPv4 address.
+    reply="$(curl --disable --ipv4 --noproxy '*' --fail --silent --max-filesize 64 \
+        --write-out '\n%{http_code}' "$@" 2>/dev/null | head -c 80)" || return 1
+    [[ "$reply" == *$'\n200' && ${#reply} -le 68 ]] || return 1
+    body="${reply%$'\n200'}"
+    [[ "$body" =~ ^[[:space:]]*([0-9.]+)[[:space:]]*$ ]] || return 1
+    address="${BASH_REMATCH[1]}"
+    usable_panel_ipv4 "$address" public || return 1
+    printf '%s\n' "$address"
+}
+
+tencent_host() {
+    grep -Eiq 'tencent|^CVM$' /sys/class/dmi/id/{sys_vendor,product_name} 2>/dev/null ||
+        grep -Eiq '(metadata|mirrors)\.tencentyun\.com([[:space:]/:]|$)' \
+            /etc/hosts /etc/cloud/cloud.cfg /etc/pip.conf 2>/dev/null
+}
+
+tencent_panel_ipv4() {
+    tencent_host || return 1
+    # Query only the instance's public address. Pin the local metadata endpoint
+    # so that a DNS proxy cannot send this request to an external host.
+    local ip
+    for ip in 169.254.0.23 169.254.10.10; do
+        if lookup_panel_ipv4 --connect-timeout 1 --max-time 1 --proto '=http' \
+            --resolve "metadata.tencentyun.com:80:$ip" http://metadata.tencentyun.com/latest/meta-data/public-ipv4; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+public_panel_ipv4() {
+    local url
+    for url in https://api4.ipify.org https://ipv4.icanhazip.com https://v4.api.ipinfo.io/ip https://4.ident.me; do
+        if lookup_panel_ipv4 --connect-timeout 1 --max-time 2 --proto '=https' "$url"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 print_panel_access() {
@@ -203,12 +253,12 @@ print_panel_access() {
         fi
         if [[ -z "$local_address" ]] && usable_panel_ipv4 "$address"; then local_address="$address"; fi
     done <<< "$candidates"
-    # Cloud VMs often have only private NIC addresses. Look up the direct public
-    # egress IPv4, bypassing HTTP proxies; failed detection must not fail deployment.
-    if address="$(curl --disable --ipv4 --noproxy '*' --fail --silent --connect-timeout 2 --max-time 4 \
-        --max-filesize 64 --proto '=https' https://api.ipify.org 2>/dev/null)" && usable_panel_ipv4 "$address" public; then
-        say "Open http://$address:$PORT (detected public IPv4; bind address: $BIND)." \
-            "打开 http://$address:$PORT（检测到的公网 IPv4；监听地址：$BIND）。"
+    if address="$(tencent_panel_ipv4)"; then
+        say "Open http://$address:$PORT (Tencent Cloud public IPv4)." \
+            "打开 http://$address:$PORT（腾讯云实例公网 IPv4）。"
+    elif address="$(public_panel_ipv4)"; then
+        say "Panel URL based on outbound IPv4: http://$address:$PORT (verify the address if using a VPN or proxy)." \
+            "根据出口 IPv4 推测的面板地址：http://$address:$PORT（使用 VPN 或代理时，请核对公网地址）。"
     elif [[ -n "$local_address" ]]; then
         say "Public IPv4 unavailable. Local network URL: http://$local_address:$PORT" \
             "未能检测到公网 IPv4。局域网地址：http://$local_address:$PORT"
@@ -235,6 +285,10 @@ ssh_ports() {
     fi
 }
 
+saved_panel_endpoint() {
+    python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["host"], c["port"])' "$CONFIG/config.json"
+}
+
 setup_network() {
     local answer saved detected
     if [[ -f "$CONFIG/network.env" ]] && (( ! FIREWALL_GIVEN )); then
@@ -244,7 +298,7 @@ setup_network() {
         FIREWALL="${SAVED_FIREWALL:-auto}"
     fi
     if [[ -f "$CONFIG/config.json" ]]; then
-        saved="$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["host"], c["port"])' "$CONFIG/config.json")"
+        saved="$(saved_panel_endpoint)"
         if (( ! BIND_GIVEN )); then BIND="${saved% *}"; fi
         if (( ! PORT_GIVEN )); then PORT="${saved##* }"; fi
     fi
@@ -654,7 +708,13 @@ uninstall_panel() {
 }
 
 status() {
+    local saved
     systemctl --no-pager --full status pera-panel.service || true
+    if [[ -f "$CONFIG/config.json" ]] && saved="$(saved_panel_endpoint)"; then
+        BIND="${saved% *}"
+        PORT="${saved##* }"
+        if valid_bind "$BIND" && valid_port "$PORT"; then print_panel_access; fi
+    fi
     printf '\nGame processes (owned by pera-panel):\n'
     if id pera-panel >/dev/null 2>&1; then pgrep -a -u pera-panel -f 'dontstarve_dedicated_server' || true; fi
     printf '\nPersistent data: %s\n' "$DATA"

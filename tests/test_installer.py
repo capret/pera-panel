@@ -63,6 +63,7 @@ def test_panel_ipv4_distinguishes_public_and_local_addresses(address, public):
 
 
 @pytest.mark.parametrize("address", ["", "0.0.0.0", "0.1.2.3", "127.0.0.1", "169.254.169.254",
+                                     "198.18.0.1", "198.19.255.255",
                                      "224.1.2.3", "255.255.255.255", "300.1.2.3", "::1",
                                      "<html>unavailable</html>", "1.2.3.4;echo injected"])
 def test_panel_ipv4_rejects_invalid_or_unusable_lookup_output(address):
@@ -85,10 +86,33 @@ local_panel_ipv4s
     assert output.splitlines() == ["10.0.0.5", "10.0.0.5", "10.0.0.5", "93.184.216.34"]
 
 
+def test_local_candidates_skip_tun_and_container_interfaces():
+    output = run(function("local_panel_ipv4s") + r'''
+unset SSH_CONNECTION
+ip() {
+    if [[ "$*" == '-4 route get 1.1.1.1' ]]; then
+        echo '1.1.1.1 dev Meta src 198.18.0.1 uid 0'
+    else
+        echo '1: docker0 inet 172.17.0.1/16 scope global docker0'
+        echo '2: tun0 inet 8.8.8.8/32 scope global tun0'
+        echo '3: Mihomo inet 10.0.0.3/24 scope global Mihomo'
+        echo '4: eth0 inet 172.17.0.4/20 scope global eth0'
+    fi
+}
+local_panel_ipv4s
+''')
+    assert output.splitlines() == ["172.17.0.4"]
+
+
+def access_functions():
+    names = ("say", "usable_panel_ipv4", "lookup_panel_ipv4", "tencent_panel_ipv4",
+             "public_panel_ipv4", "print_panel_access")
+    return "\n".join(function(name) for name in names) + "\ntencent_host() { return 1; }\n"
+
+
 @pytest.mark.parametrize("language", ["en", "zh-CN"])
 def test_access_url_uses_public_local_address_without_external_lookup(language):
-    definitions = '\n'.join(function(name) for name in ("say", "usable_panel_ipv4", "print_panel_access"))
-    output = run(definitions + r'''
+    output = run(access_functions() + r'''
 BIND=0.0.0.0; PORT=18080; LANGUAGE="$1"
 local_panel_ipv4s() { printf '10.0.0.5\n93.184.216.34\n'; }
 curl() { echo unexpected-lookup; return 1; }
@@ -119,15 +143,14 @@ print_panel_access
     ("10.0.0.6", 0, "Local network URL: http://10.0.0.5:8080"),
 ])
 def test_nat_public_lookup_is_bounded_and_failure_keeps_install_successful(reply, exit_code, expected):
-    definitions = '\n'.join(function(name) for name in ("say", "usable_panel_ipv4", "print_panel_access"))
-    output = run(definitions + r'''
-BIND=0.0.0.0; PORT=8080; LANGUAGE=en; reply="$1"; result="$2"
+    output = run(access_functions() + r'''
+BIND=0.0.0.0; PORT=8080; LANGUAGE=en; fake_body="$1"; result="$2"
 local_panel_ipv4s() { printf '10.0.0.5\n172.17.0.1\n'; }
 curl() {
     [[ "$*" == *'--ipv4 --noproxy *'* ]] || exit 98
-    [[ "$*" == *'--connect-timeout 2 --max-time 4 --max-filesize 64'* ]] || exit 98
-    [[ "${!#}" == https://api.ipify.org ]] || exit 98
-    printf '%s' "$reply"
+    [[ "$*" == *'--max-filesize 64'* && "$*" == *'--connect-timeout 1 --max-time 2 --proto =https'* ]] || exit 98
+    [[ "${!#}" == https://* ]] || exit 98
+    printf '%s\n200' "$fake_body"
     return "$result"
 }
 print_panel_access
@@ -139,8 +162,7 @@ echo deployment-succeeded
 
 
 def test_no_address_is_reported_clearly_without_fake_url():
-    definitions = '\n'.join(function(name) for name in ("say", "usable_panel_ipv4", "print_panel_access"))
-    output = run(definitions + r'''
+    output = run(access_functions() + r'''
 BIND=0.0.0.0; PORT=8080; LANGUAGE=en
 local_panel_ipv4s() { :; }; curl() { return 28; }
 print_panel_access
@@ -148,6 +170,78 @@ echo success
 ''')
     assert "Could not detect" in output and "8080" in output and "success" in output
     assert "http://" not in output
+
+
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+def test_tencent_uses_only_public_address_metadata_before_egress(tmp_path, language):
+    output = run(access_functions() + r'''
+BIND=0.0.0.0; PORT=18080; LANGUAGE="$1"; trace="$2"
+local_panel_ipv4s() { echo 172.17.0.4; }
+tencent_host() { return 0; }
+curl() {
+    echo "${!#}" >> "$trace"
+    [[ "$*" == *'--noproxy *'* && "$*" == *'--max-time 1 --proto =http'* ]] || return 1
+    [[ "$*" == *'--resolve metadata.tencentyun.com:80:169.254.0.23'* ]] || return 1
+    printf '93.184.216.34\r\n\n200'
+}
+print_panel_access
+''', language, (tmp_path / "trace").as_posix())
+    assert "http://93.184.216.34:18080" in output and "172.17.0.4" not in output
+    assert (tmp_path / "trace").read_text().splitlines() == [
+        "http://metadata.tencentyun.com/latest/meta-data/public-ipv4"]
+
+
+def test_invalid_metadata_and_failed_providers_fall_back_until_valid_ip(tmp_path):
+    output = run(access_functions() + r'''
+BIND=0.0.0.0; PORT=8080; LANGUAGE=en; trace="$1"
+local_panel_ipv4s() { echo 172.17.0.4; }
+tencent_host() { return 0; }
+curl() {
+    echo "${!#}" >> "$trace"
+    case "${!#}" in
+        http://metadata.tencentyun.com/*) printf '10.0.0.5\n200' ;;
+        https://api4.ipify.org) return 28 ;;
+        https://ipv4.icanhazip.com) printf '8.8.8.8\n302' ;;
+        https://v4.api.ipinfo.io/ip) printf ' 93.184.216.34 \n\n200' ;;
+        *) printf '1.1.1.1\n200' ;;
+    esac
+}
+print_panel_access
+''', (tmp_path / "trace").as_posix())
+    assert "http://93.184.216.34:8080" in output and "outbound" in output
+    assert (tmp_path / "trace").read_text().splitlines() == [
+        "http://metadata.tencentyun.com/latest/meta-data/public-ipv4"] * 2 + [
+        "https://api4.ipify.org", "https://ipv4.icanhazip.com", "https://v4.api.ipinfo.io/ip"]
+
+
+def test_non_tencent_host_skips_metadata_and_rejects_oversized_reply(tmp_path):
+    output = run(access_functions() + r'''
+BIND=0.0.0.0; PORT=8080; LANGUAGE=en; trace="$1"
+local_panel_ipv4s() { echo 192.168.0.2; }
+curl() {
+    echo "${!#}" >> "$trace"
+    printf '%70s\n200' '8.8.8.8'
+}
+print_panel_access
+''', (tmp_path / "trace").as_posix())
+    assert "http://192.168.0.2:8080" in output
+    endpoints = (tmp_path / "trace").read_text().splitlines()
+    assert len(set(endpoints)) == 4 and all(url.startswith("https://") for url in endpoints)
+
+
+def test_status_reports_saved_panel_endpoint_without_service_changes(tmp_path):
+    (tmp_path / "config.json").write_text('{"host":"192.168.1.5","port":18080}')
+    definitions = "\n".join(function(name) for name in
+                            ("status", "saved_panel_endpoint", "valid_bind", "valid_port", "say", "print_panel_access"))
+    output = run(definitions + r'''
+CONFIG="$1"; DATA="$1"; LANGUAGE=en
+systemctl() { echo "$*"; }
+id() { return 1; }
+df() { :; }
+status
+''', tmp_path.as_posix())
+    assert "http://192.168.1.5:18080" in output
+    assert "status pera-panel.service" in output and "restart" not in output
 
 
 @pytest.mark.parametrize("browser", [0, 1])
@@ -231,7 +325,7 @@ configure_firewall
 
 
 def test_first_install_defaults_and_saved_update_networking(tmp_path):
-    definitions = "\n".join(function(name) for name in ("valid_port", "valid_bind", "setup_network"))
+    definitions = "\n".join(function(name) for name in ("valid_port", "valid_bind", "saved_panel_endpoint", "setup_network"))
     output = run(definitions + '''
 CONFIG="$1"; BIND=0.0.0.0; PORT=8080; FIREWALL=auto; SSH_PORT=""; LANGUAGE=en
 BIND_GIVEN=0; PORT_GIVEN=0; FIREWALL_GIVEN=0; NETWORK_SETUP=0; YES=1; COMMAND=install
