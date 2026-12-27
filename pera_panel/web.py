@@ -143,7 +143,7 @@ def create_app(config, service=None):
         worlds = [{**service.store.public(world), "runtime": service.runtime.status(world["id"])}
                   for world in service.store.all()]
         return jsonify(version=__version__, worlds=worlds, jobs=service.job_list(), busy=service.busy,
-                       maintenance=service.maintenance.status(),
+                       maintenance=service.maintenance.status(), game_updates=service.game_updates.status(),
                        host={"cpu_percent": psutil.cpu_percent(), "memory_percent": memory.percent,
                              "memory_used_gb": round(memory.used / 1024**3, 1),
                              "memory_total_gb": round(memory.total / 1024**3, 1),
@@ -157,6 +157,14 @@ def create_app(config, service=None):
         if set(data) != {"target"} or data["target"] not in ("panel", "game"):
             raise PanelError("Choose a game or panel update.")
         return jsonify(maintenance=service.update_software(data["target"])), 202
+
+    @app.put("/api/game-updates")
+    def configure_game_updates():
+        return jsonify(game_updates=service.game_updates.configure(body()))
+
+    @app.post("/api/game-updates/check")
+    def check_game_updates():
+        return jsonify(game_updates=service.game_updates.request_check()), 202
 
     @app.post("/api/workshop/details")
     def workshop_details():

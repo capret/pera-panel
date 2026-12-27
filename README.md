@@ -45,7 +45,19 @@ Keep the uploaded source directory: panel updates reuse it. Upload changed code 
 
 ## Updates from the dashboard
 
-Open **Server overview → Software updates** and choose **Update game** or **Update panel**. Stop running worlds first and wait for other operations/uploads to finish. Browser game updates keep the panel online so you can follow SteamCMD output; worlds remain stopped until you start them. Panel updates disconnect while the service restarts, then reconnect automatically. Update output and the final result survive that restart. Saved worlds, settings, backups, and credentials are preserved. Worlds with **Start at boot** enabled start after a successful panel update; a failed update leaves them stopped. The updater checks that the panel is available even after a failed download. Console game updates still stop/restart the panel to shut down any running worlds safely.
+**Server overview → Software updates** shows the current DST version from `/opt/pera-panel/game/version.txt` alongside the latest stable version from the [DST release feed](https://s3.amazonaws.com/dstbuilds/builds.json). [Klei’s update page](https://kleiforums.com/game-updates/dst/) serves as a fallback. **Check now** refreshes those numbers without installing anything. If both sources fail, Pera marks the last known result as stale and skips automatic installation.
+
+### Scheduled game updates
+
+By default Pera checks on startup and every hour, even when the browser is closed. Change the interval from 15 minutes to one day or clear **Automatically update DST when all worlds are empty** to keep checking without installing. The settings persist in `/var/lib/pera-panel/game-updates.json`. Panel software updates remain manual.
+
+When Pera finds a newer stable game version, it waits for other operations and uploads. Pera manages one running world at a time. It asks Surface and any configured Caves shard for their live client tables only when preparing an automatic installation. If a player is connected, a shard is missing or a reply cannot be verified, the update is deferred until the next scheduled check. The dashboard shows the reason. Ordinary dashboard refreshes do not query game consoles.
+
+After confirming the world is empty, Pera briefly blocks new joins and checks again before requesting a graceful save and shutdown. It runs the existing SteamCMD updater and restarts only the previously running world after the updater succeeds and the installed version is verified. Stopped worlds stay stopped. If installation fails, inspect **Update output** and **Recent activity** before restarting. A later scheduled check can retry the download if the installed version is still behind.
+
+### Manual updates
+
+Choose **Update game** or **Update panel**. Stop running worlds first and wait for other operations/uploads to finish. Manual browser game updates keep the panel online so you can follow SteamCMD output. Worlds remain stopped until you start them. Panel updates disconnect while the service restarts, then reconnect automatically. Update output and the final result survive that restart. Saved worlds, settings, backups, and credentials are preserved. Worlds with **Start at boot** enabled start after a successful panel update. A failed update leaves them stopped. The updater checks that the panel is available even after a failed download. Console game updates still stop/restart the panel to shut down any running worlds safely.
 
 An existing installation needs one console update to install this capability. Pull the latest project and run `sudo bash install.sh update-panel` from that checkout. New installations enable it automatically. Local development without systemd shows setup guidance and disables the buttons.
 

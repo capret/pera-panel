@@ -15,7 +15,7 @@ from pera_panel.storage import PanelError, Store, atomic_write, validate_world
 def runtime(tmp_path):
     store = Store(tmp_path / "data", tmp_path / "game")
     fake = tmp_path / "fake_dst.py"
-    atomic_write(fake, '''import pathlib, sys, time
+    atomic_write(fake, '''import pathlib, re, sys, time
 if "-only_update_server_mods" in sys.argv:
     print("Workshop update complete", flush=True)
     while pathlib.Path(sys.argv[1]).with_suffix(".mods-block").exists():
@@ -34,6 +34,10 @@ if pause_setting.exists():
     print("[00:00:01]:   PauseWhenEmpty: " + pause_setting.read_text(), flush=True)
 for line in sys.stdin:
     print(line.strip(), flush=True)
+    marker = re.search("PERA_IDLE_[0-9a-f]+:", line)
+    if marker:
+        state = "occupied" if pathlib.Path(sys.argv[1]).with_suffix(".player").exists() else "empty"
+        print("[00:01:00]: " + marker[0] + state, flush=True)
     if line.startswith("TheNet:SetServerPaused"):
         print("[00:00:02]: Server " + ("Paused" if "true" in line else "Unpaused"), flush=True)
     if line.startswith("c_shutdown"):
@@ -55,6 +59,20 @@ for line in sys.stdin:
     instance = FakeBinaryRuntime(store)
     yield instance
     instance.shutdown()
+
+
+def test_automatic_update_guard_uses_live_replies_from_both_processes(runtime, tmp_path):
+    world = validate_world({"name": "Update test", "token": "abc", "caves": True})
+    runtime.start(world)
+    player = tmp_path / "Caves.player"
+    player.touch()
+    assert runtime.stop_if_empty(world["id"]) == "occupied"
+    assert runtime.active()
+    player.unlink()
+    assert runtime.stop_if_empty(world["id"]) == "empty"
+    assert not runtime.active()
+    for name in ("Master", "Caves"):
+        assert (tmp_path / (name + ".saved")).read_text() == "saved"
 
 
 def test_real_pipes_paired_start_save_announce_and_graceful_stop(runtime, tmp_path):

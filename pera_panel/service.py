@@ -12,6 +12,7 @@ import tempfile
 import uuid
 
 from .runtime import Runtime
+from .game_updates import GameUpdates
 from .maintenance import Maintenance
 from .archives import Archives
 from .players import PlayerRegistry, USER_ID
@@ -35,6 +36,7 @@ class Service:
         self.resume_after_operation = None
         self.maintenance = Maintenance()
         self.shutdown_event = threading.Event()
+        self.game_updates = GameUpdates(self)
         self.jobs_file = self.store.root / "jobs.json"
         self.jobs = json.loads(self.jobs_file.read_text()) if self.jobs_file.exists() else []
         for job in self.jobs:
@@ -73,7 +75,8 @@ class Service:
         try:
             result = operation()
             with self.lock:
-                job.update(state="completed", result=result)
+                deferred = isinstance(result, dict) and result.get("deferred") is True
+                job.update(state="deferred" if deferred else "completed", result=result)
                 if not job.get("world_id") and isinstance(result, dict) and result.get("world_id"):
                     job["world_id"] = result["world_id"]
                     job["world_name"] = self.store.get(result["world_id"])["name"]
@@ -396,8 +399,9 @@ class Service:
 
     def close(self):
         self.closing = True
-        self.shutdown_event.set()
         resume_id = self.runtime.world_id if self.runtime.active() else self.resume_after_operation
+        self.shutdown_event.set()
+        self.game_updates.wake.set()
         if resume_id:
             write_json(self.store.root / "resume.json", {"world_id": resume_id})
         # Kill a long-running mod downloader before waiting for the operation thread.

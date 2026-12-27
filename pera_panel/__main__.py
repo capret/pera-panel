@@ -84,6 +84,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         service.autostart()
+        service.game_updates.start()
         logging.info("Pera Panel listening on %s:%s", config.get("host"), config.get("port"))
         server.run()
     finally:

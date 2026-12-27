@@ -5,6 +5,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -19,6 +20,8 @@ PAUSE_SETTING = re.compile(r"^\[[0-9:.]+\]:\s*PauseWhenEmpty:\s*(true|false)\s*$
 PAUSE_EVENT = re.compile(r"^\[[0-9:.]+\]:\s*Server (Paused|Autopaused|Unpaused)\s*$")
 PAUSE_STATES = {"Paused": "paused", "Autopaused": "auto_paused", "Unpaused": "unpaused"}
 PAUSE_CONFIRM_TIMEOUT = 10
+CLIENT_REPORT = re.compile(r"^\[[0-9:.]+\]:\s*PERA_IDLE_([0-9a-f]{32}):(empty|occupied|unknown)\s*$")
+CLIENT_TIMEOUT = 8
 
 
 class Runtime:
@@ -35,6 +38,8 @@ class Runtime:
         self.loaded_pause_settings = {}
         self.pause_states = {}
         self.pause_changed = threading.Condition(self.lock)
+        self.clients_changed = threading.Condition(self.lock)
+        self.client_probes = {}
 
     def binary(self):
         binary = self.store.game / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64"
@@ -78,6 +83,7 @@ class Runtime:
             for output in iter(lambda: process.stdout.readline(65536), ""):
                 self._record_pause_setting(process, identifier, shard, output)
                 self._record_pause_state(process, identifier, shard, output)
+                self._record_clients(process, identifier, shard, output)
                 try:
                     self.players.log_line(identifier, output, shard)
                 except (OSError, ValueError):
@@ -113,6 +119,80 @@ class Runtime:
         with self.lock:
             return (identifier is None or identifier == self.world_id) and any(
                 process.poll() is None for process in self.processes.values())
+
+    def _record_clients(self, process, identifier, shard, output):
+        match = CLIENT_REPORT.fullmatch(output.rstrip("\r\n"))
+        if match:
+            with self.clients_changed:
+                probe = self.client_probes.get(shard)
+                if (probe and probe[0] == match[1] and probe[1] is process
+                        and identifier == self.world_id and self.processes.get(shard) is process):
+                    self.client_probes[shard] = (match[1], process, match[2])
+                    self.clients_changed.notify_all()
+
+    def _probe_clients(self, targets, close_joins=False):
+        # Never infer emptiness from pause state, old join logs, or a missing client table.
+        # DST's dedicated host row has a performance field. Count connecting players
+        # even if they have yet to choose a character.
+        gate = "if TheNet:SetAllowIncomingConnections(false)==false then return end " if close_joins else ""
+        try:
+            for name, process in targets.items():
+                token = secrets.token_hex(16)
+                self.client_probes[name] = (token, process, None)
+                self._send(process, gate + 'local p=TheNet:GetClientTable() local s="unknown" '
+                           'if TheWorld and type(p)=="table" then s="empty" '
+                           'for _,v in pairs(p) do if v.performance==nil then s="occupied" break end end end '
+                           f'print("PERA_IDLE_{token}:"..s)', required=True)
+            deadline = time.monotonic() + CLIENT_TIMEOUT
+            while all(self.processes.get(name) is p and p.poll() is None for name, p in targets.items()):
+                reports = [probe[2] for probe in self.client_probes.values()]
+                if "occupied" in reports:
+                    return "occupied"
+                if "unknown" in reports:
+                    return "unknown"
+                if all(report == "empty" for report in reports):
+                    return "empty"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.clients_changed.wait(min(remaining, .25))
+            return "unknown"
+        except PanelError:
+            return "unknown"
+        finally:
+            self.client_probes.clear()
+
+    def stop_if_empty(self, identifier):
+        """Called only by the serialized update job, never by dashboard polling."""
+        with self.clients_changed:
+            world = self.store.get(identifier)
+            expected = {"Master", "Caves"} if world["caves"] else {"Master"}
+            targets = self.processes.copy()
+            if (self.world_id != identifier or set(targets) != expected or self.client_probes
+                    or any(p.poll() is not None for p in targets.values())):
+                return "unknown"
+            result = self._probe_clients(targets)
+            if result != "empty":
+                return result
+            # Close admission on every shard and check again after all shards
+            # acknowledge the gate, covering arrivals between the first replies.
+            confirmed = False
+            try:
+                result = self._probe_clients(targets, close_joins=True)
+                if result == "empty":
+                    result = self._probe_clients(targets)
+                confirmed = result == "empty"
+            finally:
+                if not confirmed:
+                    for process in targets.values():
+                        try:
+                            self._send(process, "TheNet:SetAllowIncomingConnections(true)")
+                        except PanelError:
+                            logging.exception("Could not reopen shard after deferring an update")
+            if result != "empty":
+                return result
+        self.stop()
+        return "empty"
 
     def update_mods(self, world):
         self.store.write_mod_setup(world)

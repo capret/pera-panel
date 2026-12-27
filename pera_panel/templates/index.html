@@ -26,12 +26,36 @@
     <div id="busy-banner" class="notice" role="status" hidden><span id="busy-message"></span><button type="button" class="text-button" id="view-mod-downloads" data-i18n hidden>View mod downloads</button></div>
     <section id="server-overview" class="overview-grid" hidden>
       <section class="card software-updates" aria-labelledby="software-title">
-        <div class="card-heading"><div><h2 id="software-title" data-i18n>Software updates</h2><p data-i18n>Update DST or Pera Panel on this server.</p></div></div>
-        <p class="field-help" data-i18n>Stop all worlds first. Game updates keep the panel online and worlds stopped. Panel updates reconnect automatically and start worlds with Start at boot enabled after success.</p>
-        <div class="form-actions"><button class="button" data-update="game" data-i18n>Update game</button><button class="button" data-update="panel" data-i18n>Update panel</button></div>
+        <div class="card-heading"><h2 id="software-title" data-i18n>Software updates</h2><button id="check-version" class="button" data-i18n disabled>Check now</button></div>
+        <div class="game-schedule">
+          <div>
+            <div class="version-heading"><h3>Don't Starve Together</h3><span id="version-state" role="status" class="status-tag"></span></div>
+            <dl class="game-versions">
+              <div><dt data-i18n>Current version</dt><dd id="current-version">—</dd></div>
+              <div><dt data-i18n>Latest version</dt><dd id="latest-version">—</dd></div>
+            </dl>
+            <p class="field-help" id="version-times"></p>
+            <p id="version-reason" class="field-help" role="status" hidden></p>
+          </div>
+          <div class="schedule-controls">
+            <label class="check-interval"><span data-i18n>Check for updates</span>
+              <select id="check-interval" disabled>
+                <option value="15" data-i18n>Every 15 minutes</option>
+                <option value="30" data-i18n>Every 30 minutes</option>
+                <option value="60" data-i18n>Every hour</option>
+                <option value="180" data-i18n>Every 3 hours</option>
+                <option value="360" data-i18n>Every 6 hours</option>
+                <option value="720" data-i18n>Every 12 hours</option>
+                <option value="1440" data-i18n>Every day</option>
+              </select>
+            </label>
+            <label class="checkbox"><input id="auto-update" type="checkbox" disabled><span data-i18n>Automatically update DST when all worlds are empty<small data-i18n>Waits for every shard to confirm zero players. After a successful update, only the previously running world restarts.</small></span></label>
+          </div>
+        </div>
+        <div class="form-actions"><button class="button" data-update="game" data-i18n>Update game</button><button class="button" data-update="panel" data-i18n>Update panel</button><span class="muted" data-i18n>Stop all worlds before a manual update.</span></div>
         <p id="update-guidance" class="field-help" role="status"></p>
         <details id="update-setup" class="help-disclosure" hidden><summary data-i18n>Enable browser updates</summary><p data-i18n>Pull the latest project on the server, then run this once from that checkout:</p><pre><code>sudo bash install.sh update-panel</code></pre></details>
-        <p class="field-help" data-i18n>Panel updates use the saved repository or local source and GitHub fallback proxy. A local source must be updated on the server first.</p>
+        <details class="help-disclosure"><summary data-i18n>How manual updates work</summary><p data-i18n>Stop all worlds first. Game updates keep the panel online and worlds stopped. Panel updates reconnect automatically and start worlds with Start at boot enabled after success.</p><p data-i18n>Panel updates use the saved repository or local source and GitHub fallback proxy. A local source must be updated on the server first.</p></details>
         <div id="update-progress" hidden><p id="update-status" role="status"></p><details class="help-disclosure"><summary data-i18n>Update output</summary><pre id="update-log" tabindex="0"></pre></details></div>
       </section>
       <section class="card"><div class="card-heading"><h2 data-i18n>Worlds</h2></div><div id="server-worlds"></div></section>

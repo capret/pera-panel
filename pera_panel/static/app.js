@@ -7,6 +7,7 @@ let state = null, selected = null, currentTab = 'overview', mods = [], confirmCa
 let importTarget = null, uploading = false, currentPage = 'server';
 let downloadingSave = false;
 let watchedUpdate = null;
+let savingSchedule = false;
 let archivedWorlds = [], archivesLoading = false;
 let playerWorld = null, playerRows = [], characterRows = [], characterWorld = null, playerPolling = false, playerPollAt = 0;
 const seenJobs = new Set();
@@ -87,13 +88,71 @@ function renderActivity(selector, jobs, global = false) {
   I18n.bind($(selector));
 }
 function updateTitle(job) { return job.target === 'game' ? 'Update game' : 'Update panel'; }
+function renderVersions() {
+  const info = state.game_updates;
+  if (!info) return;
+  const checking = info.checking, updating = state.maintenance?.job?.state === 'running';
+  $('#current-version').textContent = info.current ?? '—';
+  $('#latest-version').textContent = info.latest ?? '—';
+  const badge = $('#version-state');
+  const label = checking ? 'Checking…' : info.failed ? 'Check failed' : !info.current ? 'Local version unknown'
+    : !info.latest ? 'Awaiting check' : info.available ? 'Update available'
+    : info.current === info.latest ? 'Up to date' : 'Local version is newer';
+  badge.dataset.state = checking ? 'starting' : info.failed || info.available ? 'partial'
+    : info.current && info.current === info.latest ? 'running' : '';
+  I18n.text(badge, label);
+  I18n.text('#version-times', 'Last checked {last} · Next check {next}', {
+    last: info.last_checked ? date(info.last_checked) : '—', next: info.next_check ? date(info.next_check) : '—'
+  });
+  const reasons = {
+    busy:'Waiting for another operation to finish.',
+    updater:'Waiting for the updater to be available.',
+    checking:'Checking for connected players on every shard…',
+    occupied:'Players are connected. Pera will retry at the next check.',
+    unknown:'Could not confirm that every shard is empty. Pera will retry at the next check.',
+    updating:'Installing the latest game version…',
+    stop_failed:'Could not stop the world safely. Check Recent activity.',
+    failed:'The game update could not be verified. Check Update output before starting a world.'
+  };
+  const reason = info.failed ? 'Could not reach the release feed. Any previously checked version is shown. Automatic updates will wait.' : reasons[info.reason];
+  $('#version-reason').hidden = !reason;
+  if (reason) I18n.text('#version-reason', reason);
+  if (!savingSchedule) {
+    $('#check-interval').value = String(info.interval_minutes);
+    $('#auto-update').checked = info.auto_update;
+  }
+  $('#check-interval').disabled = $('#auto-update').disabled = savingSchedule || Boolean(state.busy) || updating;
+  $('#check-version').disabled = checking || updating;
+}
+async function saveSchedule() {
+  savingSchedule = true;
+  renderVersions();
+  try {
+    const result = await api('/game-updates', 'PUT', {
+      interval_minutes: Number($('#check-interval').value), auto_update: $('#auto-update').checked
+    });
+    state.game_updates = result.game_updates;
+    toast('Game update schedule saved.');
+  } catch (error) { toast(I18n.error(error), true); }
+  finally { savingSchedule = false; renderVersions(); }
+}
+$('#auto-update').addEventListener('change', saveSchedule);
+$('#check-interval').addEventListener('change', saveSchedule);
+$('#check-version').addEventListener('click', async () => {
+  $('#check-version').disabled = true;
+  try { state.game_updates = (await api('/game-updates/check', 'POST', {})).game_updates; }
+  catch (error) { toast(I18n.error(error), true); }
+  finally { renderVersions(); }
+});
 function renderUpdates() {
+  renderVersions();
   const maintenance = state.maintenance || {}, job = maintenance.job;
   const running = state.worlds.some(w => ['running','degraded'].includes(w.runtime.state) || w.runtime.mod_update);
   document.querySelectorAll('[data-update]').forEach(button => {
     button.disabled = !maintenance.available || Boolean(state.busy) || running || uploading || downloadingSave;
   });
   $('#update-setup').hidden = maintenance.available || job?.state === 'running';
+  $('#update-guidance').hidden = maintenance.available && !['running','failed'].includes(job?.state);
   const progressMessage = job?.target === 'game' ? 'Updating game. The panel stays online; see Update output for progress.' : 'Update in progress. Keep this page open; it will reconnect automatically.';
   I18n.text('#update-guidance', !maintenance.available ? (job?.state === 'running' ? 'Waiting for the updater to reconnect…' : 'The updater is unavailable. Install the update service from the server console first.') : job?.state === 'running' ? progressMessage : running ? 'Stop all worlds before updating software.' : 'Ready to update.');
   $('#update-progress').hidden = !job;

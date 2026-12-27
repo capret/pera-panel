@@ -1,0 +1,69 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {runInNewContext} = require('node:vm');
+
+const root = join(__dirname, '..', 'pera_panel');
+const script = readFileSync(join(root, 'static/app.js'), 'utf8');
+const html = readFileSync(join(root, 'templates/index.html'), 'utf8');
+const translations = JSON.parse(readFileSync(join(root, 'static/zh-CN.json'), 'utf8'));
+function dashboard() {
+  const nodes = new Map(), calls = [];
+  const node = selector => {
+    if (!nodes.has(selector)) {
+      if (selector.startsWith('#')) assert.ok(html.includes('id="' + selector.slice(1) + '"'), selector);
+      nodes.set(selector, {dataset:{}, classList:{toggle() {}}, addEventListener(event, fn) { this[event] = fn; }});
+    }
+    return nodes.get(selector);
+  };
+  const info = {current:768736, latest:768999, available:true, reason:'occupied', interval_minutes:60, auto_update:true};
+  const context = {
+    document:{querySelector:node, addEventListener() {}}, window:{addEventListener() {}},
+    WorldSettings:{mount() {}}, setInterval() {}, setTimeout() {}, clearTimeout() {},
+    I18n:{text(selector, key) {
+      assert.ok(translations[key], key);
+      (typeof selector === 'string' ? node(selector) : selector).textContent = translations[key];
+    }},
+    fetch(url, options) {
+      calls.push([url, options.method, JSON.parse(options.body || '{}')]);
+      if (url === '/api/status') return new Promise(() => {});
+      if (url === '/api/game-updates') Object.assign(info, JSON.parse(options.body));
+      if (url === '/api/game-updates/check') info.checking = true;
+      return {ok:true, json:() => ({game_updates:info})};
+    },
+    info
+  };
+  runInNewContext(script + '\nstate = {game_updates:info}; renderVersions();', context);
+  return {node, info, calls, render:context.renderVersions};
+}
+
+test('shows the installed and latest game versions and distinguishes waiting from current', () => {
+  const {node, info, render} = dashboard();
+  assert.equal(node('#current-version').textContent, 768736);
+  assert.equal(node('#latest-version').textContent, 768999);
+  assert.equal(node('#version-state').textContent, '有可用更新');
+  assert.match(node('#version-reason').textContent, /有玩家在线/);
+  Object.assign(info, {reason:null, current:768999, available:false});
+  render();
+  assert.equal(node('#version-state').textContent, '已是最新版本');
+  assert.equal(node('#version-reason').hidden, true);
+  info.failed = true;
+  render();
+  assert.equal(node('#version-state').textContent, '检查失败');
+});
+
+test('schedule controls save both preferences and Check now only requests a version lookup', async () => {
+  const {node, calls} = dashboard();
+  node('#auto-update').checked = false;
+  await node('#auto-update').change();
+  node('#check-interval').value = '30';
+  await node('#check-interval').change();
+  await node('#check-version').click();
+  assert.deepEqual(calls.slice(1), [
+    ['/api/game-updates','PUT',{auto_update:false,interval_minutes:60}],
+    ['/api/game-updates','PUT',{auto_update:false,interval_minutes:30}],
+    ['/api/game-updates/check','POST',{}]
+  ]);
+  assert.equal(node('#check-version').disabled, true);
+});
