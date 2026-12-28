@@ -244,6 +244,36 @@ status
     assert "status pera-panel.service" in output and "restart" not in output
 
 
+def test_managed_https_prints_domain_without_ip_lookup(tmp_path):
+    (tmp_path / "config.json").write_text('{"host":"127.0.0.1","port":18080,"https":{"domain":"panel.example.com"}}')
+    output = run(access_functions() + r'''
+CONFIG="$1"; BIND=127.0.0.1; PORT=18080; LANGUAGE=zh-CN
+local_panel_ipv4s() { exit 99; }
+curl() { exit 98; }
+print_panel_access
+''', tmp_path.as_posix())
+    assert "https://panel.example.com" in output
+    assert "http://" not in output and "18080" not in output
+
+
+def test_managed_https_blocks_public_rebind_and_port_changes(tmp_path):
+    (tmp_path / "config.json").write_text('{"host":"127.0.0.1","port":18080,"https":{"domain":"panel.example.com"}}')
+    definitions = "\n".join(function(name) for name in
+                            ("valid_port", "valid_bind", "say", "saved_panel_endpoint", "setup_network"))
+    output = run(definitions + r'''
+CONFIG="$1"; FIREWALL=manual; SSH_PORT=22; LANGUAGE=en
+FIREWALL_GIVEN=0; BIND_GIVEN=0; PORT_GIVEN=0; NETWORK_SETUP=0; YES=1; COMMAND=update-panel
+ssh_ports() { echo 22; }
+die() { echo "$*"; exit 17; }
+setup_network
+test "$BIND:$PORT" = '127.0.0.1:18080'
+COMMAND=configure
+(BIND=0.0.0.0; BIND_GIVEN=1; setup_network) && exit 98 || test "$?" = 17
+(PORT=8080; PORT_GIVEN=1; setup_network) && exit 99 || test "$?" = 17
+''', tmp_path.as_posix())
+    assert output.count("Disable managed HTTPS") == 2
+
+
 @pytest.mark.parametrize("browser", [0, 1])
 @pytest.mark.parametrize("download_result", [0, 7])
 def test_game_update_keeps_browser_online_but_stops_worlds_for_console(browser, download_result):

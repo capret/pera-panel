@@ -134,9 +134,25 @@ ssh -L 8080:127.0.0.1:8080 ubuntu@YOUR_SERVER_IP
 5. Click **Start world**, and check **Live logs** for generation, token authentication, and registration errors. First startup and mod downloads can take several minutes.
 6. Find the configured world name in DST’s server browser.
 
-For HTTPS access, adapt [deploy/nginx.conf.example](deploy/nginx.conf.example). Bind the panel to loopback behind your reverse proxy and set `secure_cookie` to `true` in `/etc/pera-panel/config.json`, then restart. The installer does not obtain TLS certificates. With a proxy, allow its HTTPS port in your host/provider firewall.
-
 Public binding uses HTTP until you configure a TLS reverse proxy; use HTTPS or the SSH tunnel when sending credentials over an untrusted network.
+
+## Panel domain and automatic HTTPS
+
+Use **14) Domain & HTTPS / 域名与 HTTPS** in `sudo pera-panel`, or run `sudo pera-panel https`. This optional setup runs in the maintenance terminal. It covers one public hostname for Pera and leaves the DST server address and ports unchanged.
+
+1. Create a DNS **A** record such as `panel.example.com` pointing to the server's public IPv4. If you publish an AAAA record, it must also reach this server.
+2. Allow inbound **TCP 80 and 443** in the Tencent Cloud security group or Lighthouse firewall. Keep both open. [Let's Encrypt HTTP-01 validation](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) uses port 80 for issuance and renewal. Pera adds both UFW rules in automatic mode. In manual mode, allow both ports in the host firewall yourself.
+3. When no one is playing, open menu **14 → 1**. Enter the hostname without a scheme, port or path, optionally enter an email, then review the subscriber agreement and confirm. Pera installs Nginx and Certbot if needed. A different web server already listening on these ports or an existing Nginx site for the same name can prevent setup.
+4. Open the printed HTTPS URL. Pera checks the local challenge path and HTTPS proxy before switching the panel to loopback and enabling secure cookies. First setup restarts the panel and interrupts any running world. If a check fails, Pera attempts to restore the previous endpoint. Check DNS, inbound access and Nginx output before retrying.
+
+The **pera-panel-cert.timer** systemd timer checks twice daily with a randomized delay. [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot) requests a new certificate when due. Pera checks the certificate served by Nginx and reloads Nginx when needed. Renewals leave the panel and worlds running. Only the current panel domain is managed. Menu **14** shows the certificate expiry, timer status and next check. Use **2** to check now, **3** for a confirmed forced renewal, or **4** to restore the previous bind and cookie settings. Disabling HTTPS can restore public HTTP access. Existing certificates and firewall rules are retained. Disable managed HTTPS before changing the backend bind or port.
+
+```bash
+sudo systemctl list-timers pera-panel-cert.timer
+sudo journalctl -u pera-panel-cert.service -n 50
+```
+
+If you already manage your own reverse proxy, you can continue to use [the manual Nginx example](deploy/nginx.conf.example) with a loopback panel bind and `secure_cookie` enabled.
 
 ## Navigation and activity
 
@@ -150,13 +166,14 @@ New jobs keep their world ID and name, including failed jobs and archive deletio
 
 Automatic setup installs UFW if needed, adds the panel/game rules and detected/configured SSH ports, then enables UFW. Existing rules and default policies are retained; no firewall reset is performed. Enabling an inactive UFW applies its existing policies to other services too, so use `--firewall manual` on a host whose firewall you manage yourself. Loopback panel binds do not add a public panel rule. Port changes add the new rule without deleting older rules, which may serve other applications.
 
-**Cloud provider rules are separate.** For Tencent Cloud, allow UDP **10999–11000** for players and TCP **8080** (or your chosen panel port) in the instance’s security group or Lighthouse firewall. Keep your SSH access rule. The installer cannot change cloud rules without your provider account/API access. No inbound panel port is needed when using the SSH tunnel.
+**Cloud provider rules are separate.** For Tencent Cloud, allow UDP **10999–11000** for players. For managed HTTPS, allow TCP **80 and 443**. Only direct HTTP access needs TCP **8080** (or your chosen panel port). Keep your SSH access rule. The installer cannot change cloud rules without your provider account/API access. No inbound panel port is needed when using the SSH tunnel.
 
 | Purpose | Ports | Exposure |
 | --- | --- | --- |
 | Surface / caves | UDP 10999 / 11000 | Player access |
 | Shard connection | UDP 10888 | Loopback only; keep private |
 | Web panel | TCP 8080 (or your selected port) | All IPv4 interfaces by default |
+| Managed HTTPS | TCP 80 / 443 | Public validation, redirects and HTTPS. The panel port becomes loopback only |
 
 For this surface/caves setup, normal player connections use only UDP 10999 and 11000. Klei’s [command-line guide](https://support.klei.com/hc/en-us/articles/360029556192-Dedicated-Server-Command-Line-Options-Guide) identifies `server_port` as the UDP connection port and describes the Steam authentication/master ports as internal Steam ports. We retain distinct Steam ports (8766/8767 and 27016/27017) in the generated configuration, but do not add public inbound firewall rules for them. Port 10888 connects shards on this same machine and stays on loopback.
 
@@ -186,6 +203,7 @@ sudo pera-panel restart
 sudo pera-panel logs
 sudo pera-panel reset-password
 sudo pera-panel configure          # Guided bind/port/firewall settings
+sudo pera-panel https              # Domain, certificate and automatic renewal
 sudo pera-panel uninstall          # Preserve worlds/backups/credentials
 ```
 
@@ -334,6 +352,8 @@ Archive world removes it from the UI and keeps its files under `deleted/`, plus 
 | Server path | Contents |
 | --- | --- |
 | `/etc/pera-panel/config.json` | Admin hash, session secret, bind address, data paths |
+| `/etc/pera-panel/acme/` | Root-only managed certificate and account files |
+| `/etc/nginx/conf.d/pera-panel.conf` | Managed HTTPS reverse proxy |
 | `/etc/pera-panel/source.env` | Root-only update source |
 | `/opt/pera-panel/current` | Symlink to active application release |
 | `/opt/pera-panel/game` | DST installation and Workshop files |

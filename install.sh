@@ -58,6 +58,7 @@ Commands:
   start|stop|restart|status|logs
   reset-password   Generate a new admin password and invalidate old sessions
   configure        Change panel bind/port and configure firewall ports
+  https            Manage the panel domain and automatic Let's Encrypt renewal
   uninstall        Remove software and service; keep data and credentials
   help
 
@@ -236,7 +237,14 @@ public_panel_ipv4() {
 }
 
 print_panel_access() {
-    local address candidates local_address=""
+    local address candidates local_address="" domain=""
+    if [[ -n "${CONFIG:-}" && -f "$CONFIG/config.json" ]]; then
+        domain="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("https", {}).get("domain", ""))' "$CONFIG/config.json")"
+        if [[ -n "$domain" ]]; then
+            say "Open https://$domain" "打开 https://$domain"
+            return
+        fi
+    fi
     if [[ "$BIND" == 127.* ]]; then
         printf 'SSH tunnel: ssh -L %s:%s:%s USER@SERVER\nhttp://127.0.0.1:%s\n' "$PORT" "$BIND" "$PORT" "$PORT"
         return
@@ -331,6 +339,11 @@ setup_network() {
     valid_port "$SSH_PORT" || die "SSH port must be 1–65535."
     [[ "$FIREWALL" == auto || "$FIREWALL" == manual ]] || die "Firewall mode must be auto or manual."
     [[ "$LANGUAGE" == en || "$LANGUAGE" == zh-CN ]] || die "Language must be en or zh-CN."
+    if (( NETWORK_SETUP )) && [[ -f "$CONFIG/config.json" ]] && [[ "$BIND $PORT" != "$saved" ]]; then
+        if [[ "$(python3 -I -c 'import json,sys; print(bool(json.load(open(sys.argv[1])).get("https")))' "$CONFIG/config.json")" == True ]]; then
+            die "$(say 'Disable managed HTTPS in menu 14 before changing the backend address or port.' '更改后端监听地址或端口前，请先在菜单 14 关闭托管 HTTPS。')"
+        fi
+    fi
     say "Panel: $BIND:$PORT | Firewall: $FIREWALL | SSH: $SSH_PORT" "面板：$BIND:$PORT | 防火墙：$FIREWALL | SSH：$SSH_PORT"
 }
 
@@ -531,7 +544,7 @@ prepare_release() {
     cp -R -- "$RELEASE_SOURCE/deploy" "$RELEASE/deploy"
     python3 -m venv "$RELEASE/.venv"
     install_panel_requirements "$RELEASE/.venv/bin/pip" "$RELEASE/requirements.txt"
-    "$RELEASE/.venv/bin/python" -m compileall -q "$RELEASE/pera_panel" "$RELEASE/deploy/maintenance.py"
+    "$RELEASE/.venv/bin/python" -m compileall -q "$RELEASE/pera_panel" "$RELEASE/deploy"
     (cd "$RELEASE" && "$RELEASE/.venv/bin/python" -c 'from pera_panel.web import create_app; import waitress, psutil')
     chown -R root:root "$RELEASE"
     chmod -R go-w "$RELEASE"
@@ -610,6 +623,9 @@ switch_release() {
     write_manager
     info "Panel ready. World data: $DATA"
     print_panel_access
+    if [[ "$COMMAND" == install ]]; then
+        say 'For a domain and automatic HTTPS, run sudo pera-panel and choose 14.' '如需配置域名及自动 HTTPS，请运行 sudo pera-panel 并选择 14。'
+    fi
     say 'Run sudo pera-panel to reopen the maintenance menu.' '运行 sudo pera-panel 可再次打开维护菜单。'
 }
 
@@ -675,6 +691,20 @@ reinstall() {
     switch_release
 }
 
+https_menu() {
+    installed
+    [[ -t 0 ]] || die "Run sudo pera-panel https in an interactive terminal."
+    if [[ -f "$CONFIG/network.env" ]] && (( ! FIREWALL_GIVEN )); then
+        # shellcheck disable=SC1091
+        source "$CONFIG/network.env"
+        FIREWALL="${SAVED_FIREWALL:-auto}"
+    fi
+    local answer
+    read -r -p "1) 简体中文  2) English [$LANGUAGE]: " answer
+    case "$answer" in 1|zh|zh-CN) LANGUAGE=zh-CN;; 2|en) LANGUAGE=en;; "") :;; *) die "Choose 1 or 2.";; esac
+    python3 -I "$APP/current/deploy/https.py" menu --firewall "$FIREWALL" --lang "$LANGUAGE"
+}
+
 uninstall_panel() {
     local answer=""
     if (( ! YES )); then
@@ -688,6 +718,10 @@ uninstall_panel() {
             [[ "$answer" == DELETE ]] || die "Purge cancelled."
         fi
     fi
+    if [[ -f "$CONFIG/config.json" && -f "$APP/current/deploy/https.py" ]]; then
+        python3 -I "$APP/current/deploy/https.py" uninstall
+    fi
+    rm -f -- /etc/systemd/system/pera-panel-cert.timer /etc/systemd/system/pera-panel-cert.service
     stop_panel
     systemctl disable pera-panel.service 2>/dev/null || true
     systemctl disable --now pera-panel-maintenance.socket 2>/dev/null || true
@@ -734,7 +768,8 @@ menu() {
    4) Update game / 更新游戏          10) Logs / 日志
    5) Reinstall / 重新安装            11) Reset admin password / 重置密码
    6) Start panel / 启动              12) Uninstall / 卸载
-  13) Network setup / 网络设置         0) Exit / 退出
+  13) Network setup / 网络设置        14) Domain & HTTPS / 域名与 HTTPS
+   0) Exit / 退出
 
 MENU
     local choice
@@ -743,7 +778,7 @@ MENU
         1) COMMAND=install;; 2) COMMAND=update;; 3) COMMAND=update-panel;; 4) COMMAND=update-game;;
         5) COMMAND=reinstall;; 6) COMMAND=start;; 7) COMMAND=stop;; 8) COMMAND=restart;;
         9) COMMAND=status;; 10) COMMAND=logs;; 11) COMMAND=reset-password;; 12) COMMAND=uninstall;;
-        13) COMMAND=configure;; 0) exit 0;; *) die "Unknown selection.";;
+        13) COMMAND=configure;; 14) COMMAND=https;; 0) exit 0;; *) die "Unknown selection.";;
     esac
 }
 
@@ -751,7 +786,7 @@ if [[ -z "$COMMAND" ]]; then
     if [[ -f "$CONFIG/config.json" ]]; then menu; else COMMAND=install; fi
 fi
 case "$COMMAND" in
-    install|update|update-panel|update-game|reinstall|configure|start|stop|restart|status|logs|reset-password|uninstall) ;;
+    install|update|update-panel|update-game|reinstall|configure|https|start|stop|restart|status|logs|reset-password|uninstall) ;;
     *) die "Unknown command: $COMMAND. Use --help." ;;
 esac
 if (( PURGE )) && [[ "$COMMAND" != uninstall ]]; then die "--purge is only valid with uninstall."; fi
@@ -771,6 +806,7 @@ case "$COMMAND" in
     update-game) update_game ;;
     reinstall) reinstall ;;
     configure) installed; load_source; RELEASE="$(readlink -f "$APP/current")"; switch_release ;;
+    https) platform; check_systemd; https_menu ;;
     start|stop|restart) installed; systemctl "$COMMAND" pera-panel.service ;;
     status) status ;;
     logs) journalctl -u pera-panel.service -n 100 -f ;;

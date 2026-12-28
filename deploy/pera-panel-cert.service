@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew the Pera Panel HTTPS certificate when due
+Wants=network-online.target
+After=network-online.target nginx.service
+ConditionPathExists=/etc/pera-panel/config.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 300 /run/lock/pera-panel-maintenance.lock /usr/bin/python3 -I /opt/pera-panel/current/deploy/https.py renew
+TimeoutStartSec=20min
+PrivateTmp=true
+UMask=0022
