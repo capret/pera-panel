@@ -415,11 +415,7 @@ class Runtime:
                                    if code is None else None})
             count = sum(shard["running"] for shard in shards)
             state = "running" if shards and count == len(shards) else "degraded" if count else "failed" if shards else "stopped"
-            observed = {shard["pause_state"] for shard in shards}
-            pause_state = ("stopped" if not count else "partial" if state == "degraded"
-                           else "unknown" if "unknown" in observed
-                           else next(iter(observed)) if len(observed) == 1
-                           else "paused" if observed <= {"paused", "auto_paused", "sim_paused"} else "mixed")
+            pause_state = self._world_pause_state(shards, state)
             update = self.update_context
             mod_update = ({"shard": update["shard"]} if update and update["world_id"] == identifier
                           and self.updater and self.updater.poll() is None else None)
@@ -428,6 +424,24 @@ class Runtime:
                     "mod_update": mod_update,
                     "uptime_seconds": int(time.time() - self.started_at) if count and self.started_at else 0,
                     "memory_mb": round(sum(shard["memory_mb"] for shard in shards), 1)}
+
+    def _world_pause_state(self, shards, state):
+        if state == "degraded":
+            return "partial"
+        if state != "running":
+            return "stopped"
+        reports = {shard["name"]: shard["pause_state"] for shard in shards}
+        # An idle Caves shard may never emit a Sim event. Use Master's explicit
+        # simulation report for the summary only, never for command confirmation.
+        if (reports.get("Caves") == "unknown" and "Master" in self.sim_paused
+                and reports.get("Master") in ("sim_paused", "unpaused")):
+            return reports["Master"]
+        observed = set(reports.values())
+        if "unknown" in observed:
+            return "unknown"
+        if len(observed) == 1:
+            return next(iter(observed))
+        return "paused" if observed <= {"paused", "auto_paused", "sim_paused"} else "mixed"
 
     def log(self, identifier, shard):
         if shard not in ("Master", "Caves", "Mods"):

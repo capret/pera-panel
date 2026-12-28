@@ -289,7 +289,7 @@ Adjacent `Resuming user` and ownership lines in saved/imported logs can provide 
 
 ## Pausing an empty world
 
-**World settings → Pause when empty** is enabled by default and is written to `[GAMEPLAY] pause_when_empty` in `cluster.ini` before startup. To change it, stop the world, save settings, and start it again. **Running** and the elapsed time describe the server processes. A separate badge shows the pause state reported by DST. When only one shard has reported, the world header and server list show its state and identify the shard still awaiting a report.
+**World settings → Pause when empty** is enabled by default and is written to `[GAMEPLAY] pause_when_empty` in `cluster.ini` before startup. To change it, stop the world, save settings, and start it again. **Running** and the elapsed time describe the server processes. When Caves is running silently, the world header and server list follow the Surface (Master) simulation's `Sim paused` and `Sim unpaused` events. Each shard card keeps its own reading. Conflicting reports and stopped shards still get a separate warning.
 
 **World overview → Game controls → Pause world / Resume world** sends native pause requests to both configured shards (surface only if caves are disabled). All configured shards must be running. The operation waits up to 10 seconds for each shard to report the requested state; an ignored command or a shard exit is reported as a failure, never treated as a confirmed pause. Resume clears manual pausing; DST can still automatically pause an empty world. Controls do not change the saved **Pause when empty** setting.
 

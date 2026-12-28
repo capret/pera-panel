@@ -42,10 +42,25 @@ def test_surface_sim_pause_survives_caves_connection_and_account_logs(game, serv
     for _ in range(2):
         status = client.get("/api/status").json["worlds"][0]["runtime"]
         assert status["state"] == "running"
+        assert status["pause_state"] == "sim_paused"
         assert {s["name"]: s["pause_state"] for s in status["shards"]} == {
             "Master": "sim_paused", "Caves": "unknown"}
+    runtime._record_pause_state(master, identifier, "Master", "[00:35:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "unpaused"
+    runtime._record_pause_state(master, identifier, "Master", "[00:40:00]: Sim paused")
+    assert runtime.status(identifier)["pause_state"] == "sim_paused"
+    runtime.processes["Caves"].poll.return_value = 1
+    assert runtime.status(identifier)["pause_state"] == "partial"
     for process in runtime.processes.values():
         process.stdin.write.assert_not_called()
+
+
+def test_caves_alone_cannot_set_world_simulation_state(game):
+    runtime, identifier = game
+    runtime._record_pause_state(runtime.processes["Caves"], identifier, "Caves", "[00:00:29]: Sim paused")
+    assert runtime.status(identifier)["pause_state"] == "unknown"
+    runtime._record_pause_state(runtime.processes["Master"], identifier, "Master", "[00:01:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "mixed"
 
 
 def test_sim_events_are_per_shard_and_do_not_forge_server_confirmations(game):

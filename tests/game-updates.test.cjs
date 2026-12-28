@@ -41,12 +41,15 @@ function dashboard() {
   return {node, info, calls, render:context.renderVersions, pause:context.worldPauseLabel};
 }
 
-test('the pause badge names the reporting shard while its peer has no pause events', () => {
+test('the world badge follows the Master simulation even when Caves is silent', () => {
   const {pause} = dashboard();
   const surface = {name:'Master', running:true, pause_state:'sim_paused'};
   const caves = {name:'Caves', running:true, pause_state:'unknown'};
-  const runtime = {pause_state:'unknown', shards:[surface, caves]};
-  assert.equal(pause(runtime), '地上模拟已暂停 · 洞穴未报告');
+  const runtime = {pause_state:'sim_paused', shards:[surface, caves]};
+  assert.equal(pause(runtime), '模拟已暂停');
+  runtime.pause_state = surface.pause_state = 'unpaused';
+  assert.equal(pause(runtime), '未暂停');
+  runtime.pause_state = 'unknown';
   surface.pause_state = 'unknown';
   assert.equal(pause(runtime), '等待游戏报告暂停状态');
   caves.pause_state = 'unpaused';
