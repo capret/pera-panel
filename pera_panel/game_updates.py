@@ -86,10 +86,36 @@ class GameUpdates:
             except (OSError, ValueError):
                 logging.exception("Disabling automatic game updates due to unreadable preferences")
                 self.settings["auto_update"] = False
+        # Recovery belongs to a world, independently of the release or the next update job.
+        self.recovery_path = service.store.root / "game-update-recovery.json"
+        self.recovery_world_ids = set()
+        if self.recovery_path.exists():
+            try:
+                saved = json.loads(self.recovery_path.read_text(encoding="utf-8"))
+                if not isinstance(saved, list) or not all(
+                        isinstance(item, str) and re.fullmatch(r"[a-f0-9]{12}", item) for item in saved):
+                    raise ValueError("Invalid game update recovery data")
+                self.recovery_world_ids = set(saved)
+            except (OSError, ValueError):
+                logging.exception("Could not load game update recovery notices")
         self.latest = self.last_checked = self.next_check = None
         self.checking = self.failed = self.requested = False
         self.reason = None
         self.wake = threading.Event()
+
+    def set_recovery(self, identifier, *, required):
+        with self.service.lock:
+            if (identifier in self.recovery_world_ids) == required:
+                return
+            if required:
+                self.recovery_world_ids.add(identifier)
+            else:
+                self.recovery_world_ids.discard(identifier)
+            try:
+                write_json(self.recovery_path, sorted(self.recovery_world_ids))
+            except OSError:
+                # Keep the notice in memory without masking the original operation's result.
+                logging.exception("Could not save game update recovery notices")
 
     def status(self):
         with self.service.lock:
@@ -98,6 +124,7 @@ class GameUpdates:
             return {**self.settings, "current": current, "latest": self.latest, "available": available,
                     "last_checked": self.last_checked, "next_check": timestamp(self.next_check) if self.next_check else None,
                     "checking": self.checking or self.requested, "failed": self.failed,
+                    "recovery_world_ids": sorted(self.recovery_world_ids),
                     "reason": self.reason if available and self.settings["auto_update"] else None}
 
     def configure(self, data):
@@ -185,6 +212,7 @@ class GameUpdates:
         if service.closing or not current or current >= latest:
             return self._defer(None)
         service.resume_after_operation = identifier
+        stopped = False
         try:
             if identifier:
                 if not runtime.active(identifier):
@@ -196,9 +224,12 @@ class GameUpdates:
                 return self._defer("unknown")
             if service.closing:
                 return self._defer(None)
+            stopped = identifier is not None
             return self._update_stopped_game(latest, identifier)
         except Exception:
-            if self.reason == "checking":
+            if stopped and not runtime.active(identifier):
+                self.set_recovery(identifier, required=True)
+            elif self.reason == "checking":
                 self.reason = "stop_failed"
             raise
         finally:

@@ -117,6 +117,15 @@ function renderVersions() {
   const reason = info.failed ? 'Could not reach the release feed. Any previously checked version is shown. Automatic updates will wait.' : reasons[info.reason];
   $('#version-reason').hidden = !reason;
   if (reason) I18n.text('#version-reason', reason);
+  const pending = state.worlds.filter(w => info.recovery_world_ids?.includes(w.id));
+  const links = $('#recovery-worlds');
+  const markup = pending.map(w => `<a data-route href="/worlds/${encodeURIComponent(w.id)}/overview">${escapeHTML(w.name)}</a>`).join('');
+  // Preserve keyboard focus on the world link across dashboard refreshes.
+  if (links.dataset.rendered !== markup) {
+    links.innerHTML = markup;
+    links.dataset.rendered = markup;
+  }
+  $('#game-recovery').hidden = !pending.length;
   if (!savingSchedule) {
     $('#check-interval').value = String(info.interval_minutes);
     $('#auto-update').checked = info.auto_update;

@@ -137,6 +137,7 @@ class Service:
         if self.closing:
             raise PanelError("The panel is shutting down.", 409)
         self.runtime.start(self.store.get(identifier))
+        self.game_updates.set_recovery(identifier, required=False)
         return "Game processes started. Check the logs for world generation and network readiness."
 
     def stop(self, identifier):
@@ -356,6 +357,7 @@ class Service:
         archive = self.store.root / "deleted"
         archive.mkdir(exist_ok=True)
         self.store.world_path(identifier).rename(archive / f"{identifier}-{uuid.uuid4().hex[:8]}")
+        self.game_updates.set_recovery(identifier, required=False)
         return {"backup_id": safety, "message": "World archived under the data/deleted directory."}
 
     def delete_archived(self, identifier, confirmation):
@@ -387,13 +389,14 @@ class Service:
 
     def _autostart(self):
         resume_file = self.store.root / "resume.json"
+        recovery = self.game_updates.recovery_world_ids
         if resume_file.exists():
             identifier = json.loads(resume_file.read_text()).get("world_id")
             resume_file.unlink()
-            if identifier and any(w["id"] == identifier for w in self.store.all()):
+            if identifier and identifier not in recovery and any(w["id"] == identifier for w in self.store.all()):
                 self.submit("Resume world after maintenance", lambda: self.start(identifier), world_id=identifier)
                 return
-        worlds = [world for world in self.store.all() if world["autostart"]]
+        worlds = [world for world in self.store.all() if world["autostart"] and world["id"] not in recovery]
         if worlds:
             self.submit("Start world at boot", lambda: self.start(worlds[0]["id"]), world_id=worlds[0]["id"])
 

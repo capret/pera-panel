@@ -706,6 +706,8 @@
   "Awaiting check": "等待检查",
   "Update available": "有可用更新",
   "Up to date": "已是最新版本",
+  "Offline after a scheduled game update": "定时更新游戏后，以下世界仍处于停止状态",
+  "Check Recent activity and Update output. Once the update succeeds, select the world above and start it manually.": "请先查看“最近操作”和“更新输出”。确认更新成功后，点击上方的世界名称，手动启动世界。",
   "Local version is newer": "本地版本较新",
   "Last checked {last} · Next check {next}": "上次检查 {last} · 下次检查 {next}",
   "Waiting for another operation to finish.": "正在等待其他操作完成。",

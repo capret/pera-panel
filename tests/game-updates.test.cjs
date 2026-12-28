@@ -32,9 +32,9 @@ function dashboard() {
       if (url === '/api/game-updates/check') info.checking = true;
       return {ok:true, json:() => ({game_updates:info})};
     },
-    info
+    info, worlds:[{id:'102030405060', name:'Camp <A> & friends'}, {id:'aabbccddeeff', name:'Other'}]
   };
-  runInNewContext(script + '\nstate = {game_updates:info}; renderVersions();', context);
+  runInNewContext(script + '\nstate = {game_updates:info, worlds}; renderVersions();', context);
   return {node, info, calls, render:context.renderVersions};
 }
 
@@ -51,6 +51,28 @@ test('shows the installed and latest game versions and distinguishes waiting fro
   info.failed = true;
   render();
   assert.equal(node('#version-state').textContent, '检查失败');
+});
+
+test('keeps the affected world visible beside an up-to-date game until recovery', () => {
+  const {node, info, render} = dashboard();
+  const notice = node('#game-recovery'), links = node('#recovery-worlds');
+  assert.equal(notice.hidden, true);
+  Object.assign(info, {reason:'failed', recovery_world_ids:['102030405060']});
+  render();
+  assert.equal(notice.hidden, false);
+  Object.assign(info, {reason:null, current:info.latest, available:false, auto_update:false});
+  render();
+  assert.equal(node('#version-state').textContent, '已是最新版本');
+  assert.equal(node('#version-reason').hidden, true);
+  assert.equal(notice.hidden, false);
+  assert.equal(links.innerHTML, '<a data-route href="/worlds/102030405060/overview">Camp &lt;A&gt; &amp; friends</a>');
+  for (const key of html.match(/id="game-recovery"[^]*?<\/span>/)[0].matchAll(/data-i18n>([^<]+)/g)) {
+    assert.ok(translations[key[1]]);
+  }
+  info.recovery_world_ids = [];
+  render();
+  assert.equal(notice.hidden, true);
+  assert.equal(links.innerHTML, '');
 });
 
 test('schedule controls save both preferences and Check now only requests a version lookup', async () => {

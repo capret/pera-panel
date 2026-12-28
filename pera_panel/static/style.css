@@ -112,6 +112,8 @@ button:disabled { cursor: not-allowed; }
 .software-updates { grid-column: 1 / -1; min-width: 0; }
 .software-updates .form-actions { flex-wrap: wrap; }
 .software-updates pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#game-recovery { color: #784909; background: #fff8e8; border-color: #efd197; }
+#recovery-worlds { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }
 .game-schedule { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .game-schedule .field-help, .schedule-controls label, .software-updates #update-guidance { margin: 0; }
 .version-heading, .game-versions, .check-interval { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center; }

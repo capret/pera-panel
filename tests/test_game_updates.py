@@ -14,6 +14,8 @@ import pytest
 from pera_panel import game_updates
 from pera_panel.game_updates import GameUpdates, installed_version, latest_version
 from pera_panel.runtime import Runtime
+from pera_panel.service import Service
+from pera_panel.storage import PanelError, write_json
 from test_web import wait_job
 
 
@@ -135,14 +137,15 @@ def test_checks_run_off_request_thread_without_browser_or_duplicate_probes(servi
 
 @pytest.fixture
 def updater(service, versions, monkeypatch):
-    state = {"job": None, "outcome": "completed", "write": True}
+    state = {"job": None, "outcome": "completed", "write": True, "starts": 0}
 
     def request(data):
         if data["operation"] == "start":
             assert data["target"] == "game"
             assert not service.runtime.active()
-            state["job"] = {"state": "running", "target": "game", "id": "auto-1"}
-        elif state["job"]:
+            state["starts"] += 1
+            state["job"] = {"state": "running", "target": "game", "id": f"auto-{state['starts']}"}
+        elif state["job"] and state["job"]["state"] == "running":
             state["job"]["state"] = state["outcome"]
             if state["write"]:
                 versions.write_text("768999")
@@ -192,6 +195,15 @@ def test_stopped_world_stays_stopped_even_if_autostart(service, updater):
     assert wait_job(service)["state"] == "completed"
     assert updater["job"]["state"] == "completed"
     assert not service.runtime.events and not service.game_updates.status()["available"]
+    assert service.game_updates.status()["recovery_world_ids"] == []
+
+
+def test_failed_update_without_a_running_world_needs_no_recovery(service, updater):
+    service.create({"name": "Camp", "autostart": True})
+    updater.update(outcome="failed", write=False)
+    service.game_updates.check(scheduled=True)
+    assert wait_job(service)["state"] == "failed"
+    assert service.game_updates.status()["recovery_world_ids"] == []
 
 
 @pytest.fixture
@@ -217,21 +229,84 @@ def test_waits_for_empty_then_restarts_only_active_world(service, active, update
         scheduler.check(scheduled=True)
         assert wait_job(service)["state"] == "deferred"
         assert scheduler.status()["reason"] == reason
+        assert scheduler.status()["recovery_world_ids"] == []
         assert updater["job"] is None and service.runtime.events == ["start"]
     scheduler.check(scheduled=True)
     assert wait_job(service)["state"] == "completed"
     assert service.runtime.events == ["start", "stop", "start"]
     assert service.runtime.world_id == active
     assert scheduler.status()["current"] == scheduler.status()["latest"]
+    assert scheduler.status()["recovery_world_ids"] == []
 
 
 @pytest.mark.parametrize("outcome", ["completed", "failed"])
-def test_failed_or_unverified_update_leaves_world_stopped(service, active, updater, outcome):
+def test_successful_retry_keeps_offline_world_notice_until_manual_start(service, active, updater, outcome, client, auth):
     updater.update(outcome=outcome, write=False)
     service.game_updates.check(scheduled=True)
     assert wait_job(service)["state"] == "failed"
     assert service.runtime.events == ["start", "stop"]
     assert service.game_updates.status()["reason"] == "failed"
+    assert service.game_updates.status()["recovery_world_ids"] == [active]
+
+    updater.update(outcome="completed", write=True)
+    service.game_updates.check(scheduled=True)
+    assert wait_job(service)["state"] == "completed"
+    assert updater["starts"] == 2
+    assert not service.runtime.active() and service.runtime.events == ["start", "stop"]
+    status = client.get("/api/status").json["game_updates"]
+    assert status["current"] == status["latest"] == 768999
+    assert not status["available"] and status["reason"] is None
+    assert status["recovery_world_ids"] == [active]
+
+    service.game_updates = GameUpdates(service)
+    service.game_updates.configure({"interval_minutes": 30, "auto_update": False})
+    service.game_updates.check(scheduled=False)
+    assert service.game_updates.status()["recovery_world_ids"] == [active]
+    assert client.post(f"/api/worlds/{active}/actions/start", json={}, headers=auth).status_code == 202
+    assert wait_job(service)["state"] == "completed" and service.runtime.active(active)
+    assert client.get("/api/status").json["game_updates"]["recovery_world_ids"] == []
+    assert GameUpdates(service).status()["recovery_world_ids"] == []
+
+
+def test_recovery_survives_panel_boot_and_blocks_automatic_resume(service, active, updater):
+    updater.update(outcome="failed", write=False)
+    service.game_updates.check(scheduled=True)
+    assert wait_job(service)["state"] == "failed"
+    other = next(w["id"] for w in service.store.all() if w["id"] != active)
+    service.configure(other, {"autostart": False})
+    service.configure(active, {"autostart": True})
+    service.close()
+    write_json(service.store.root / "resume.json", {"world_id": active})
+    restarted = Service(service.store.root, service.store.game, type(service.runtime))
+    try:
+        restarted.autostart()
+        assert not restarted.busy and not restarted.runtime.events
+        assert restarted.game_updates.status()["recovery_world_ids"] == [active]
+        restarted.start(active)
+        assert restarted.game_updates.status()["recovery_world_ids"] == []
+    finally:
+        restarted.close()
+
+
+def test_other_world_and_failed_manual_start_do_not_clear_recovery(service, active, updater):
+    updater.update(outcome="failed", write=False)
+    service.game_updates.check(scheduled=True)
+    assert wait_job(service)["state"] == "failed"
+    other = next(w["id"] for w in service.store.all() if w["id"] != active)
+    service.start(other)
+    with pytest.raises(PanelError, match="Stop the active world first"):
+        service.start(active)
+    assert service.game_updates.status()["recovery_world_ids"] == [active]
+    service.delete(active, "Running camp")
+    assert GameUpdates(service).status()["recovery_world_ids"] == []
+
+
+def test_failed_restart_after_verified_update_needs_recovery(service, active, updater, monkeypatch):
+    monkeypatch.setattr(service.runtime, "start", Mock(side_effect=OSError("start failed")))
+    service.game_updates.check(scheduled=True)
+    assert wait_job(service)["state"] == "failed"
+    assert not service.game_updates.status()["available"]
+    assert service.game_updates.status()["recovery_world_ids"] == [active]
 
 
 def test_graceful_stop_failure_prevents_install(service, active, updater):
@@ -240,6 +315,7 @@ def test_graceful_stop_failure_prevents_install(service, active, updater):
     assert wait_job(service)["state"] == "failed"
     assert updater["job"] is None
     assert service.game_updates.status()["reason"] == "stop_failed"
+    assert service.game_updates.status()["recovery_world_ids"] == []
 
 
 def test_rejected_update_resumes_original_world(service, active, updater, monkeypatch):
@@ -253,6 +329,7 @@ def test_rejected_update_resumes_original_world(service, active, updater, monkey
     assert wait_job(service)["state"] == "failed"
     assert service.runtime.active(active)
     assert service.runtime.events == ["start", "stop", "start"]
+    assert service.game_updates.status()["recovery_world_ids"] == []
 
 
 @pytest.fixture
