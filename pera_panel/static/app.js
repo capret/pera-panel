@@ -30,7 +30,16 @@ function toast(message, error = false) {
 }
 function world() { return state?.worlds.find(item => item.id === selected); }
 function pauseLabel(value) {
-  return {paused:'Paused',auto_paused:'Automatically paused',unpaused:'Unpaused',mixed:'Shards differ',partial:'Some shards stopped',stopped:'Stopped'}[value] || 'Pause state unknown';
+  return {paused:'Paused',auto_paused:'Automatically paused',sim_paused:'Simulation paused',unpaused:'Unpaused',mixed:'Shards differ',partial:'Some shards stopped',stopped:'Stopped'}[value] || 'Awaiting pause report';
+}
+function worldPauseLabel(runtime) {
+  if (runtime?.pause_state === 'unknown' && runtime.shards.some(s => s.running && s.pause_state !== 'unknown')) {
+    return runtime.shards.map(s => t('{shard} {state}', {
+      shard:t(s.name === 'Master' ? 'Surface' : 'Caves'),
+      state:t(s.pause_state === 'unknown' ? 'No report' : pauseLabel(s.pause_state))
+    })).join(' · ');
+  }
+  return t(pauseLabel(runtime?.pause_state));
 }
 function worldURL() { if (!selected) throw new I18n.Error('Select a world first.'); return '/worlds/' + selected; }
 function duration(seconds) { return seconds < 60 ? t('{seconds}s', {seconds}) : seconds < 3600 ? t('{minutes}m', {minutes: Math.floor(seconds / 60)}) : t('{hours}h {minutes}m', {hours: Math.floor(seconds / 3600), minutes: Math.floor(seconds % 3600 / 60)}); }
@@ -197,7 +206,7 @@ function render() {
   $('#archives-page').hidden = currentPage !== 'archives';
   $('#world-state').hidden = !item;
   $('#world-pause-state').hidden = !item || !['running','degraded'].includes(item.runtime.state);
-  $('#world-pause-state').textContent = t(pauseLabel(item?.runtime.pause_state));
+  $('#world-pause-state').textContent = worldPauseLabel(item?.runtime);
   $('#world-pause-state').dataset.state = item?.runtime.pause_state || 'unknown';
   $('#world-content').hidden = !item;
   $('#world-actions').hidden = !item;
@@ -244,19 +253,21 @@ function render() {
     button.disabled = Boolean(state.busy) || !item || (['save','announce','stop'].includes(action) && !active) || (action === 'start' && active);
     if (['pause','resume'].includes(action)) {
       const complete = runtime?.state === 'running' && runtime.shards.length === (item.caves ? 2 : 1);
-      const already = complete && runtime.shards.every(shard => action === 'pause' ? shard.pause_state === 'paused' : ['unpaused','auto_paused'].includes(shard.pause_state));
+      const already = complete && runtime.shards.every(shard => action === 'pause' ? shard.pause_state === 'paused' : ['unpaused','auto_paused','sim_paused'].includes(shard.pause_state));
       button.disabled ||= !complete || already;
     }
   });
   renderActivity('#activity-list', state.jobs.filter(job => selected && job.world_id === selected).slice(0, 5));
   renderActivity('#server-activity-list', state.jobs.slice(0, 10), true);
-  $('#server-worlds').innerHTML = state.worlds.map(w => `<button class="server-world-row" data-world="${w.id}"><span><strong>${escapeHTML(w.name)}</strong><small>${escapeHTML(t(w.caves ? 'Surface + caves' : 'Surface only'))}${['running','degraded'].includes(w.runtime.state) ? ' · ' + escapeHTML(t(pauseLabel(w.runtime.pause_state))) : ''}</small></span><span class="status-tag" data-state="${w.runtime.mod_update ? 'starting' : w.runtime.state}">${escapeHTML(w.runtime.mod_update ? t('Updating mods…') : t({running:'Running',stopped:'Stopped',degraded:'Partial',failed:'Exited'}[w.runtime.state]))}</span></button>`).join('') || `<p class="quiet-empty">${h('No world yet')}</p>`;
+  $('#server-worlds').innerHTML = state.worlds.map(w => `<button class="server-world-row" data-world="${w.id}"><span><strong>${escapeHTML(w.name)}</strong><small>${escapeHTML(t(w.caves ? 'Surface + caves' : 'Surface only'))}${['running','degraded'].includes(w.runtime.state) ? ' · ' + escapeHTML(worldPauseLabel(w.runtime)) : ''}</small></span><span class="status-tag" data-state="${w.runtime.mod_update ? 'starting' : w.runtime.state}">${escapeHTML(w.runtime.mod_update ? t('Updating mods…') : t({running:'Running',stopped:'Stopped',degraded:'Partial',failed:'Exited'}[w.runtime.state]))}</span></button>`).join('') || `<p class="quiet-empty">${h('No world yet')}</p>`;
   if (!item) return;
   $('#mod-count').textContent = item.mods.filter(mod => mod.enabled).length;
   $('#max-players').textContent = t('{count} survivors', {count: item.max_players});
   $('#game-mode').textContent = t(item.game_mode);
   $('#autostart-value').textContent = t(item.autostart ? 'Yes' : 'No');
-  I18n.text('#pause-status-help', runtime.pause_state === 'unknown' ? 'Waiting for DST to report a pause state. Process running does not mean game time is advancing.' : 'Pause status follows DST log events. Pause and Resume apply to both shards; automatic empty-world pausing still applies.');
+  I18n.text('#pause-status-help', runtime.shards.some(s => s.pause_state === 'sim_paused')
+    ? 'DST reports that the simulation is paused. Resume clears a manual pause. An empty world can stay paused until someone joins.'
+    : runtime.pause_state === 'unknown' ? 'Waiting for DST to report a pause state. Process running does not mean game time is advancing.' : 'Pause status follows DST log events. Pause and Resume apply to both shards; automatic empty-world pausing still applies.');
   $('#shard-list').innerHTML = ['Master', ...(item.caves ? ['Caves'] : [])].map(name => {
     const shard = runtime.shards.find(s => s.name === name);
     const pause = shard?.loaded_pause_when_empty;

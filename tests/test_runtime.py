@@ -32,6 +32,8 @@ print("Booted fake DST; token private-test-token", flush=True)
 pause_setting = pathlib.Path(sys.argv[1]).with_suffix(".pause-setting")
 if pause_setting.exists():
     print("[00:00:01]:   PauseWhenEmpty: " + pause_setting.read_text(), flush=True)
+if pathlib.Path(sys.argv[1]).with_suffix(".sim-paused").exists():
+    print("[00:00:28]: Sim paused", flush=True)
 for line in sys.stdin:
     print(line.strip(), flush=True)
     marker = re.search("PERA_IDLE_[0-9a-f]+:", line)
@@ -115,6 +117,20 @@ def test_pause_and_resume_wait_for_real_pipe_events_and_reset_on_restart(runtime
     assert runtime.status(world["id"])["pause_state"] == "stopped"
     runtime.start(world)
     runtime._record_pause_state(old_master, world["id"], "Master", "[00:00:01]: Server Paused")
+    assert runtime.status(world["id"])["pause_state"] == "unknown"
+
+
+def test_native_sim_pause_on_startup_and_reset_after_restart(runtime, tmp_path):
+    world = validate_world({"name": "Empty world", "token": "abc", "caves": False})
+    marker = tmp_path / "Master.sim-paused"
+    marker.touch()
+    runtime.start(world)
+    old = runtime.processes["Master"]
+    assert runtime.status(world["id"])["pause_state"] == "sim_paused"
+    runtime.stop()
+    marker.unlink()
+    runtime.start(world)
+    runtime._record_pause_state(old, world["id"], "Master", "[00:00:28]: Sim paused")
     assert runtime.status(world["id"])["pause_state"] == "unknown"
 
 

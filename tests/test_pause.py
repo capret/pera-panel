@@ -1,4 +1,5 @@
 """Pause reports must be game evidence, not settings or a successful pipe write."""
+import io
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +24,78 @@ def game(service):
 
 def report(runtime, identifier, shard, event):
     runtime._record_pause_state(runtime.processes[shard], identifier, shard, f"[02:17:09]: Server {event}\r\n")
+
+
+def test_surface_sim_pause_survives_caves_connection_and_account_logs(game, service, client, auth):
+    runtime, identifier = game
+    service.runtime = runtime
+    master = runtime.processes["Master"]
+    master.stdout = io.StringIO(
+        "[00:00:28]: Server registered via geo DNS in ap-southeast-1\n"
+        "[00:00:28]: Sim paused\r\n"
+        "[00:00:29]: [Shard] Secondary Caves(880298613) ready!\n"
+        "[00:30:05]: [200] Account Communication Success (6)\n"
+    )
+    path = service.store.logs / identifier / "Master.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    runtime._read_log(master, path, [], identifier, "Master")
+    for _ in range(2):
+        status = client.get("/api/status").json["worlds"][0]["runtime"]
+        assert status["state"] == "running"
+        assert {s["name"]: s["pause_state"] for s in status["shards"]} == {
+            "Master": "sim_paused", "Caves": "unknown"}
+    for process in runtime.processes.values():
+        process.stdin.write.assert_not_called()
+
+
+def test_sim_events_are_per_shard_and_do_not_forge_server_confirmations(game):
+    runtime, identifier = game
+    master = runtime.processes["Master"]
+    caves = runtime.processes["Caves"]
+    for process, name in ((master, "Master"), (caves, "Caves")):
+        runtime._record_pause_state(process, identifier, name, "[00:00:28]: Sim paused")
+    assert runtime.status(identifier)["pause_state"] == "sim_paused"
+    for output in ("[00:02:00]: [Say] Guest: Sim unpaused", ' [00:02:00]: Sim unpaused',
+                   '[00:02:00]: RemoteCommandInput: "Sim unpaused"', "Sim unpaused",
+                   "[00:02:00]: Sim unpaused extra", "[00:02:00]: PauseWhenEmpty: false"):
+        runtime._record_pause_state(master, identifier, "Master", output)
+    runtime._record_pause_state(caves, identifier, "Master", "[00:02:00]: Sim unpaused")
+    runtime._record_pause_state(master, "other-world", "Master", "[00:02:00]: Sim unpaused")
+    runtime._record_pause_state(master, identifier, "Mods", "[00:02:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "sim_paused"
+    runtime._record_pause_state(master, identifier, "Master", "[00:02:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "mixed"
+    runtime._record_pause_state(caves, identifier, "Caves", "[00:02:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "unpaused"
+    assert runtime.pause_states == {}
+
+
+def test_manual_and_simulation_pause_can_overlap(game):
+    runtime, identifier = game
+    for name, process in runtime.processes.items():
+        runtime._record_pause_state(process, identifier, name, "[00:00:28]: Sim paused")
+        process.stdin.write.side_effect = lambda line, name=name: report(
+            runtime, identifier, name, "Paused" if "true" in line else "Unpaused")
+    runtime.command(identifier, "pause")
+    assert runtime.status(identifier)["pause_state"] == "paused"
+    result = runtime.command(identifier, "resume")
+    assert "simulation" in result["message"]
+    assert runtime.status(identifier)["pause_state"] == "sim_paused"
+    for name, process in runtime.processes.items():
+        report(runtime, identifier, name, "Paused")
+        runtime._record_pause_state(process, identifier, name, "[00:03:00]: Sim unpaused")
+    assert runtime.status(identifier)["pause_state"] == "paused"
+
+
+@pytest.mark.parametrize("action, event", [("pause", "paused"), ("resume", "unpaused")])
+def test_sim_event_alone_cannot_acknowledge_manual_command(game, monkeypatch, action, event):
+    runtime, identifier = game
+    monkeypatch.setattr("pera_panel.runtime.PAUSE_CONFIRM_TIMEOUT", .01)
+    for name, process in runtime.processes.items():
+        process.stdin.write.side_effect = lambda _, p=process, s=name: runtime._record_pause_state(
+            p, identifier, s, f"[00:02:00]: Sim {event}")
+    with pytest.raises(PanelError, match="DST did not confirm"):
+        runtime.command(identifier, action)
 
 
 def test_only_current_native_events_change_pause_state(game):

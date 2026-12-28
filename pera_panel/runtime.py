@@ -18,6 +18,7 @@ from .players import PlayerRegistry
 
 PAUSE_SETTING = re.compile(r"^\[[0-9:.]+\]:\s*PauseWhenEmpty:\s*(true|false)\s*$")
 PAUSE_EVENT = re.compile(r"^\[[0-9:.]+\]:\s*Server (Paused|Autopaused|Unpaused)\s*$")
+SIM_EVENT = re.compile(r"^\[[0-9:.]+\]:\s*Sim (paused|unpaused)\s*$")
 PAUSE_STATES = {"Paused": "paused", "Autopaused": "auto_paused", "Unpaused": "unpaused"}
 PAUSE_CONFIRM_TIMEOUT = 10
 CLIENT_REPORT = re.compile(r"^\[[0-9:.]+\]:\s*PERA_IDLE_([0-9a-f]{32}):(empty|occupied|unknown)\s*$")
@@ -37,6 +38,7 @@ class Runtime:
         self.players = PlayerRegistry(store)
         self.loaded_pause_settings = {}
         self.pause_states = {}
+        self.sim_paused = {}
         self.pause_changed = threading.Condition(self.lock)
         self.clients_changed = threading.Condition(self.lock)
         self.client_probes = {}
@@ -108,12 +110,31 @@ class Runtime:
     def _record_pause_state(self, process, identifier, shard, output):
         # Observe native events only. Reading status must never wake an empty
         # world with console queries, and echoed commands/chat are not evidence.
-        match = PAUSE_EVENT.fullmatch(output.rstrip("\r\n"))
-        if match:
-            with self.pause_changed:
-                if self.world_id == identifier and self.processes.get(shard) is process:
-                    self.pause_states[shard] = PAUSE_STATES[match[1]]
-                    self.pause_changed.notify_all()
+        line = output.rstrip("\r\n")
+        server = PAUSE_EVENT.fullmatch(line)
+        sim = SIM_EVENT.fullmatch(line)
+        if not (server or sim) or shard not in ("Master", "Caves"):
+            return
+        with self.pause_changed:
+            if self.world_id != identifier or self.processes.get(shard) is not process:
+                return
+            if server:
+                self.pause_states[shard] = PAUSE_STATES[server[1]]
+                self.pause_changed.notify_all()
+            else:
+                # An empty simulation can stay asleep after a manual pause is
+                # cleared. Sim events cannot acknowledge SetServerPaused.
+                self.sim_paused[shard] = sim[1] == "paused"
+
+    def _shard_pause_state(self, shard):
+        server = self.pause_states.get(shard)
+        if server in ("paused", "auto_paused"):
+            return server
+        if self.sim_paused.get(shard):
+            return "sim_paused"
+        if server == "unpaused" or shard in self.sim_paused:
+            return "unpaused"
+        return "unknown"
 
     def active(self, identifier=None):
         with self.lock:
@@ -242,6 +263,7 @@ class Runtime:
             self.started_at = time.time()
             self.loaded_pause_settings = {}
             self.pause_states = {}
+            self.sim_paused = {}
             try:
                 for shard in (["Master", "Caves"] if world["caves"] else ["Master"]):
                     self.processes[shard] = self._spawn(
@@ -311,6 +333,8 @@ class Runtime:
                 if not available():
                     raise PanelError("A shard stopped before the pause change was confirmed. Check the shard logs.", 409)
                 if all(self.pause_states.get(name) in desired for name in targets):
+                    if not paused and any(self.sim_paused.get(name) for name in targets):
+                        return {"message": "Manual pause is cleared. DST still reports a paused simulation."}
                     if not paused and any(self.pause_states.get(name) == "auto_paused" for name in targets):
                         return {"message": "Manual pause is cleared. DST still reports an automatic pause."}
                     return {"message": "DST confirmed the world is paused." if paused else "DST confirmed the world is unpaused."}
@@ -369,6 +393,7 @@ class Runtime:
             self.started_at = None
             self.loaded_pause_settings = {}
             self.pause_states = {}
+            self.sim_paused = {}
             self.pause_changed.notify_all()
 
     def status(self, identifier):
@@ -385,7 +410,7 @@ class Runtime:
                             pass
                     shards.append({"name": name, "running": code is None, "pid": process.pid,
                                    "exit_code": code, "memory_mb": round(memory / 1024 ** 2, 1),
-                                   "pause_state": self.pause_states.get(name, "unknown") if code is None else "stopped",
+                                   "pause_state": self._shard_pause_state(name) if code is None else "stopped",
                                    "loaded_pause_when_empty": self.loaded_pause_settings.get(name)
                                    if code is None else None})
             count = sum(shard["running"] for shard in shards)
@@ -394,7 +419,7 @@ class Runtime:
             pause_state = ("stopped" if not count else "partial" if state == "degraded"
                            else "unknown" if "unknown" in observed
                            else next(iter(observed)) if len(observed) == 1
-                           else "paused" if observed <= {"paused", "auto_paused"} else "mixed")
+                           else "paused" if observed <= {"paused", "auto_paused", "sim_paused"} else "mixed")
             update = self.update_context
             mod_update = ({"shard": update["shard"]} if update and update["world_id"] == identifier
                           and self.updater and self.updater.poll() is None else None)

@@ -21,7 +21,10 @@ function dashboard() {
   const context = {
     document:{querySelector:node, addEventListener() {}}, window:{addEventListener() {}},
     WorldSettings:{mount() {}}, setInterval() {}, setTimeout() {}, clearTimeout() {},
-    I18n:{text(selector, key) {
+    I18n:{t(key, params = {}) {
+      assert.ok(translations[key], key);
+      return translations[key].replace(/\{(\w+)\}/g, (_, name) => params[name]);
+    }, text(selector, key) {
       assert.ok(translations[key], key);
       (typeof selector === 'string' ? node(selector) : selector).textContent = translations[key];
     }},
@@ -35,8 +38,23 @@ function dashboard() {
     info, worlds:[{id:'102030405060', name:'Camp <A> & friends'}, {id:'aabbccddeeff', name:'Other'}]
   };
   runInNewContext(script + '\nstate = {game_updates:info, worlds}; renderVersions();', context);
-  return {node, info, calls, render:context.renderVersions};
+  return {node, info, calls, render:context.renderVersions, pause:context.worldPauseLabel};
 }
+
+test('the pause badge names the reporting shard while its peer has no pause events', () => {
+  const {pause} = dashboard();
+  const surface = {name:'Master', running:true, pause_state:'sim_paused'};
+  const caves = {name:'Caves', running:true, pause_state:'unknown'};
+  const runtime = {pause_state:'unknown', shards:[surface, caves]};
+  assert.equal(pause(runtime), '地上模拟已暂停 · 洞穴未报告');
+  surface.pause_state = 'unknown';
+  assert.equal(pause(runtime), '等待游戏报告暂停状态');
+  caves.pause_state = 'unpaused';
+  assert.equal(pause(runtime), '地上未报告 · 洞穴未暂停');
+  assert.equal(pause({pause_state:'sim_paused'}), '模拟已暂停');
+  assert.equal(pause({pause_state:'mixed'}), '分片暂停状态不同');
+  assert.equal(pause({pause_state:'partial'}), '部分分片已停止');
+});
 
 test('shows the installed and latest game versions and distinguishes waiting from current', () => {
   const {node, info, render} = dashboard();
